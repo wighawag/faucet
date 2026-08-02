@@ -4,31 +4,26 @@ A configurable EVM faucet server that dispenses testnet/devnet tokens with Proso
 
 ## Quick Start
 
-Run a local faucet server with a single command:
+Run a local faucet server against your local chain, without captcha:
 
 ```bash
-npx faucet-server --port 3000
+npx faucet-server --port 3000 --no-captcha
 ```
 
 Or install globally:
 
 ```bash
 npm install -g faucet-server
-faucet --port 3000
+faucet --port 3000 --no-captcha
 ```
 
-For local development without internet (disables captcha verification):
-
-```bash
-npx faucet-server --port 3000 --no-captcha
-```
+The published package ships a prebuilt frontend, and a Prosopo **site key** can only be inlined at build time, so the captcha protected mode needs your own build. See [Deploy your own faucet](#deploy-your-own-faucet).
 
 **Configure via environment variables:**
 
 ```bash
-# Required: Prosopo captcha keys (get from https://prosopo.io/)
+# Required unless --no-captcha: Prosopo secret key (get from https://prosopo.io/)
 export PROSOPO_SITE_PRIVATE_KEY=your_secret_key
-export VITE_PROSOPO_SITE_KEY=your_site_key
 
 # Required: Wallet with funds to dispense
 export FAUCET_PRIVATE_KEY=0x...your_wallet_private_key
@@ -45,14 +40,14 @@ Then access the faucet at: `http://localhost:3000?chainId=31337&address=0x...`
 
 ## Features
 
-- 🔗 **Multi-chain support** — Configure any EVM chain via environment variables
-- 🤖 **Bot protection** — Integrated [Prosopo](https://prosopo.io/) captcha verification, fail closed, single use tokens
-- 🚰 **Abuse control** — Per address and per ip cooldowns, plus a recipient balance ceiling
-- 🔒 **Secret rpc** — The rpc endpoint never leaves the server, clients follow their transaction through the api
-- 🚀 **Multiple deployment targets** — Cloudflare Workers or Node.js
-- ⚡ **Modern stack** — Svelte frontend, Hono API server, Viem for transactions
-- 📦 **Monorepo architecture** — Clean separation of frontend, server, and platform concerns
-- 🔧 **Development mode** — Disable captcha for localhost testing without internet
+- 🔗 **Multi-chain support**: Configure any EVM chain via environment variables
+- 🤖 **Bot protection**: Integrated [Prosopo](https://prosopo.io/) captcha verification, fail closed, single use tokens
+- 🚰 **Abuse control**: Per address and per ip cooldowns, plus a recipient balance ceiling
+- 🔒 **Secret rpc**: The rpc endpoint never leaves the server, clients follow their transaction through the api
+- 🚀 **Multiple deployment targets**: Cloudflare Workers or Node.js
+- ⚡ **Modern stack**: Svelte frontend, Hono API server, Viem for transactions
+- 📦 **Monorepo architecture**: Clean separation of frontend, server, and platform concerns
+- 🔧 **Development mode**: Disable captcha for localhost testing without internet
 
 ---
 
@@ -158,12 +153,12 @@ The rpc endpoint is treated as a **secret**: it is never returned to clients, so
 
 Every claim goes through, in order:
 
-1. **Captcha token replay check** — each Procaptcha token can only be spent once.
-2. **Captcha verification** — Prosopo answers `verified: true, score: 0` when *their* provider times out, which is a fail open. The server treats that as "unavailable" and refuses to dispense unless `CAPTCHA_FAIL_OPEN=true`. Prosopo Premium customers also get a real `score` of 0 for genuine humans, so those accounts should set `CAPTCHA_FAIL_OPEN=true` and lean on the rate limiter.
-3. **Recipient balance ceiling** — addresses already holding `MAX_RECIPIENT_BALANCE` are turned away.
-4. **Rate limit** — one claim per address and per ip per `CLAIM_COOLDOWN_SECONDS`, reserved atomically before the transaction is sent and released if it fails.
-5. **Faucet balance preflight** — an empty faucet answers `503` with a clear message instead of a raw rpc error.
-6. **Per chain send lock** — concurrent claims cannot pick the same nonce. The lock is time boxed (30s) so a crashed request cannot wedge the faucet.
+1. **Captcha token replay check**: each Procaptcha token can only be spent once.
+2. **Captcha verification**: Prosopo answers `verified: true, score: 0` when *their* provider times out, which is a fail open. The server treats that as "unavailable" and refuses to dispense unless `CAPTCHA_FAIL_OPEN=true`. Prosopo Premium customers also get a real `score` of 0 for genuine humans, so those accounts should set `CAPTCHA_FAIL_OPEN=true` and lean on the rate limiter.
+3. **Recipient balance ceiling**: addresses already holding `MAX_RECIPIENT_BALANCE` are turned away.
+4. **Rate limit**: one claim per address and per ip per `CLAIM_COOLDOWN_SECONDS`, reserved atomically before the transaction is sent and released if it fails.
+5. **Faucet balance preflight**: an empty faucet answers `503` with a clear message instead of a raw rpc error.
+6. **Per chain send lock**: concurrent claims cannot pick the same nonce. The lock is time boxed (30s) so a crashed request cannot wedge the faucet.
 
 Steps 1, 4 and 6 need the database, so a faucet without a real `DB` (node) or D1 binding (workers) will not start dispensing.
 
@@ -203,50 +198,151 @@ pnpm build:server
 
 ### Deployment
 
-#### Cloudflare Workers
+See [Deploy your own faucet](#deploy-your-own-faucet).
 
-1. Create the D1 database once and paste the returned id into [`wrangler.toml`](platforms/cf-worker/wrangler.toml) (`env.production.d1_databases[0].database_id`):
+---
 
-   ```bash
-   pnpm cf-worker:create-db
-   ```
+## Deploy your own faucet
 
-2. Create the tables:
+This walks through a public deployment from nothing, on Cloudflare Workers or on any Node.js host. Budget about 20 minutes.
 
-   ```bash
-   pnpm cf-worker:init-db
-   ```
+### What you need first
 
-3. Set the secrets. They are environment scoped, and deployment uses `-e production`:
+| Thing | Why | Where |
+|-------|-----|-------|
+| A dedicated wallet | It dispenses the funds, and its private key lives in your deployment. Never reuse a wallet that holds anything you care about | any wallet, or `cast wallet new` |
+| Testnet funds | The faucet can only give away what it holds | a public faucet for the chain, or your own funds |
+| A Prosopo account | Bot protection. You need both the **site key** (public, goes in the frontend) and the **secret key** (server side) | [portal.prosopo.io](https://portal.prosopo.io) |
+| An rpc endpoint per chain | To send transactions and read balances | any provider, or a public endpoint |
+| A Cloudflare account | Only for the Workers path | [dash.cloudflare.com](https://dash.cloudflare.com) |
 
-   ```bash
-   cd platforms/cf-worker
-   wrangler secret put PROSOPO_SITE_PRIVATE_KEY --env production
-   wrangler secret put FAUCET_PRIVATE_KEY --env production
-   # the rpc url usually holds an api key, so it is a secret too
-   wrangler secret put CHAIN_11155111 --env production   # 10000000000000000:https://...
-   ```
+### 1. Get the code
 
-4. Build with the captcha site key and deploy:
+```bash
+git clone https://github.com/wighawag/faucet.git
+cd faucet
+pnpm install
+```
 
-   ```bash
-   VITE_PROSOPO_SITE_KEY=your_site_key pnpm build
-   pnpm deploy:cf
-   ```
+### 2. Prepare the wallet
 
-5. Fund the `FAUCET_PRIVATE_KEY` address on every chain you configured, and keep an eye on it: the faucet answers `503` once it can no longer cover amount plus gas.
+```bash
+cast wallet new          # or any tool you trust
+```
 
-#### Node.js
+Keep the private key for step 5 and send the address the funds you want to give away. The faucet stops dispensing (and answers `503`) as soon as its balance can no longer cover one claim plus gas, so top it up before it runs dry.
 
-Build and run the Node.js server:
+### 3. Prepare the captcha keys
+
+In the Prosopo portal, create a site and **allowlist the domain you will deploy to**. A site key that does not list your domain renders a widget that never returns a token, and nobody can claim. Note both keys down.
+
+### 4. Decide what each chain gives away
+
+One variable per chain, `CHAIN_<CHAIN_ID>=<amount_in_wei>:<rpc_endpoint>`. For example 0.01 ETH on Sepolia:
+
+```
+CHAIN_11155111=10000000000000000:https://eth-sepolia.example.com/v2/YOUR_KEY
+```
+
+The rpc endpoint never leaves the server, so an api key in that url is safe. Treat the whole variable as a secret anyway.
+
+### 5a. Deploy to Cloudflare Workers
+
+Log in to Cloudflare first, everything below talks to your account:
+
+```bash
+npx wrangler login
+```
+
+The faucet needs a D1 database for its rate limits. Create it once:
+
+```bash
+pnpm cf-worker:create-db
+```
+
+Paste the id it prints into [`wrangler.toml`](platforms/cf-worker/wrangler.toml), under `env.production.d1_databases[0].database_id`, then create the tables in it:
+
+```bash
+pnpm cf-worker:init-db
+```
+
+Set the secrets. They are environment scoped, and every script here deploys with `-e production`, so the `--env production` flag is not optional:
+
+```bash
+cd platforms/cf-worker
+wrangler secret put PROSOPO_SITE_PRIVATE_KEY --env production
+wrangler secret put FAUCET_PRIVATE_KEY --env production
+wrangler secret put CHAIN_11155111 --env production   # 10000000000000000:https://...
+cd ../..
+```
+
+Point `CORS_ORIGINS` at the site that will open the faucet popup, in `[env.production.vars]` of `wrangler.toml`. Leave it out entirely if only the faucet page itself calls the api.
+
+Build and deploy. The captcha site key is inlined into the bundle at build time, so it has to be present in this exact command (or in `packages/frontend/.env.local`):
+
+```bash
+VITE_PROSOPO_SITE_KEY=your_site_key pnpm build
+pnpm deploy:cf
+```
+
+### 5b. Deploy to Node.js
 
 ```bash
 VITE_PROSOPO_SITE_KEY=your_site_key pnpm build
 cd platforms/nodejs
-DB=./faucet.db node dist/cli.js --port 3000
+
+DB=./faucet.db \
+PROSOPO_SITE_PRIVATE_KEY=your_secret_key \
+FAUCET_PRIVATE_KEY=0x... \
+CHAIN_11155111=10000000000000000:https://... \
+CORS_ORIGINS=https://your-dapp.example.com \
+node dist/cli.js --port 3000
 ```
 
-Put it behind a proxy that sets `X-Forwarded-For` (or `CF-Connecting-IP`), otherwise the per ip rate limit is skipped and only the per address one applies.
+Two things matter in production here. Set `DB` to a real path or libsql url: the default `:memory:` forgets every rate limit when the process restarts. And put the server behind a proxy that sets `X-Forwarded-For` (or `CF-Connecting-IP`), otherwise the per ip limit is skipped and only the per address one applies.
+
+The published package takes the same variables without cloning anything, though you then get the frontend that was built at publish time, with the site key of whoever published it. That path only makes sense with `--no-captcha` on localhost:
+
+```bash
+npx faucet-server --port 3000 --no-captcha
+```
+
+### 6. Check it actually works
+
+Replace `FAUCET` with your deployed url:
+
+```bash
+# captcha must be ON in production
+curl -s $FAUCET/api/config                  # {"captchaDisabled":false}
+
+# the chain must be configured, and the rpc must NOT be in the answer
+curl -s $FAUCET/api/chain/11155111          # {"chainId":11155111,"amount":"10000000000000000"}
+
+# a claim without a real captcha token must be refused
+curl -s -X POST $FAUCET/api/claim -H 'Content-Type: application/json' \
+  -d '{"token":"nope","chainId":"11155111","address":"0x0000000000000000000000000000000000000001"}'
+```
+
+Then open `$FAUCET/?chainId=11155111&address=0xYourAddress` in a browser, solve the captcha, and claim. If the button stays greyed out, the captcha widget never returned a token: check the site key and its domain allowlist.
+
+### 7. Running it
+
+- **Funding.** Watch the faucet balance. When it can no longer cover a claim plus gas, users get a clear `503` and the server logs `faucet 0x... is out of funds on chain ...`.
+- **Tuning the limits.** `CLAIM_COOLDOWN_SECONDS`, `IP_COOLDOWN_SECONDS` and `MAX_RECIPIENT_BALANCE` decide how fast the faucet can be drained. The defaults give one claim per address and per ip per day, and refuse addresses already holding ten times the dispensed amount.
+- **Rotating the wallet.** Set the new `FAUCET_PRIVATE_KEY` secret and redeploy. Nothing else stores the address.
+- **Adding a chain.** Add another `CHAIN_<id>` secret and redeploy. No code change, no database change.
+
+### If something is wrong
+
+| Symptom | Cause |
+|---------|-------|
+| Build fails with `VITE_PROSOPO_SITE_KEY is not set` | Working as intended: pass the site key to `pnpm build`, or `ALLOW_NO_CAPTCHA=true` if the server runs with `DISABLE_CAPTCHA=true` |
+| Claim button never enables | The captcha widget got no token: wrong site key, or your domain is not allowlisted in the Prosopo portal |
+| `the D1 binding "DB" is missing` | `database_id` was never filled in, or the binding is not under `[env.production]` |
+| `no such table: Claims` | `pnpm cf-worker:init-db` was not run against the remote database |
+| Every claim answers `503` about the captcha provider | Prosopo is unreachable and the faucet fails closed by design. Set `CAPTCHA_FAIL_OPEN=true` only if you accept that bots get through during outages |
+| Rate limits reset all the time (node) | `DB` is still `:memory:` |
+| Everyone shares one ip bucket, or nobody is ip limited | The proxy in front does not forward the client ip |
 
 ---
 

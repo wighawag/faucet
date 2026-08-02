@@ -30,4 +30,4 @@ CORS_ORIGINS = "https://jolly-roger.eth.limo"
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "faucet-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "b08bc3d4-1a1c-4e3d-9b45-b7b35d9eac83"
