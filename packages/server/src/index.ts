@@ -3,26 +3,23 @@ import {cors} from 'hono/cors';
 import {ServerOptions} from './types.js';
 import {hc} from 'hono/client';
 import {HTTPException} from 'hono/http-exception';
-import {Env} from './env.js';
+import {Env, getCorsOrigins} from './env.js';
 import {getAPI} from './api/index.js';
+import {RemoteSQL} from 'remote-sql';
+import {RemoteSQLStorage} from './storage/RemoteSQLStorage.js';
 
 export type {Env};
+export {RemoteSQLStorage};
+export {verifyProsopoCaptcha} from './captcha.js';
+export type {CaptchaVerification} from './captcha.js';
+export {DEFAULT_CORS_ORIGINS, DEFAULT_CLAIM_COOLDOWN_SECONDS} from './env.js';
 
-// export type {Storage} from './storage/index.js';
-
-const corsSetup = cors({
-	origin: '*',
-	allowHeaders: [
-		'X-Custom-Header',
-		'Upgrade-Insecure-Requests',
-		'Content-Type',
-		'SIGNATURE',
-	],
-	allowMethods: ['POST', 'GET', 'HEAD', 'OPTIONS'],
-	exposeHeaders: ['Content-Length', 'X-Kuma-Revision'],
-	maxAge: 600,
-	credentials: true,
-});
+/**
+ * Creates the tables the faucet needs. Idempotent, safe to call on every boot.
+ */
+export async function setupDB(db: RemoteSQL): Promise<void> {
+	await new RemoteSQLStorage(db).setup();
+}
 
 export function createServer<CustomEnv extends Env>(
 	options: ServerOptions<CustomEnv>,
@@ -30,6 +27,28 @@ export function createServer<CustomEnv extends Env>(
 	const app = new Hono<{Bindings: CustomEnv}>();
 
 	const api = getAPI(options);
+
+	// The frontend is served from the same origin as the api, so this only
+	// controls which OTHER sites may drive the faucet from a browser.
+	const corsSetup = cors({
+		origin: (origin, c) => {
+			const allowed = getCorsOrigins(options.getEnv(c as any));
+			if (allowed === '*') {
+				return origin || '*';
+			}
+			return allowed.includes(origin) ? origin : null;
+		},
+		allowHeaders: [
+			'X-Custom-Header',
+			'Upgrade-Insecure-Requests',
+			'Content-Type',
+			'SIGNATURE',
+		],
+		allowMethods: ['POST', 'GET', 'HEAD', 'OPTIONS'],
+		exposeHeaders: ['Content-Length', 'X-Kuma-Revision', 'Retry-After'],
+		maxAge: 600,
+		credentials: true,
+	});
 
 	return app
 		.use('/api/*', corsSetup)

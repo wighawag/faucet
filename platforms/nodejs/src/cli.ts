@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import "named-logs-context";
-import { createServer, type Env } from "faucet-server-app";
+import { createServer, setupDB, type Env } from "faucet-server-app";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { RemoteLibSQL } from "remote-sql-libsql";
@@ -58,12 +58,34 @@ async function main() {
 
   const env = process.env as NodeJSEnv;
 
+  if (env.DISABLE_CAPTCHA === "true") {
+    console.warn(
+      `WARNING: captcha verification is DISABLED, anyone can drain this faucet. Never do this outside localhost.`,
+    );
+  }
+
   const db = env.DB || ":memory:";
 
+  // libsql wants a url: accept a plain file path too (DB=./faucet.db)
+  const dbUrl =
+    db === ":memory:" || db.includes("://") || db.startsWith("file:")
+      ? db
+      : `file:${db}`;
+
   const client = createClient({
-    url: db,
+    url: dbUrl,
   });
   const remoteSQL = new RemoteLibSQL(client);
+
+  // rate limiting, captcha replay protection and nonce serialisation all need
+  // these tables, and they are cheap to (re)create on every boot
+  await setupDB(remoteSQL);
+
+  if (db === ":memory:") {
+    console.warn(
+      `WARNING: using an in-memory database, every rate limit is forgotten on restart. Set DB to a file path (DB=./faucet.db) or a libsql url for a public deployment.`,
+    );
+  }
 
   // Create server app (includes API routes under /api)
   const app = createServer<NodeJSEnv>({
@@ -79,11 +101,6 @@ async function main() {
 
     // Fallback to index.html for SPA (any request that didn't match static files)
     app.get("*", serveStatic({ root: staticDir, path: "/index.html" }));
-  }
-
-  if (db === ":memory:") {
-    // console.log(`executing setup...`);
-    // can fetch an admin route with the token if needed
   }
 
   serve({

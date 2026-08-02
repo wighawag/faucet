@@ -1,23 +1,23 @@
-import {Hono} from 'hono';
+import {Context, Hono} from 'hono';
 import {ServerOptions} from '../types.js';
 import {setup} from '../setup.js';
-import {Env} from '../env.js';
 import {
-	createWalletClient,
-	http,
-	isAddress,
-	parseEther,
-	type Hex,
-	type Address,
-} from 'viem';
+	CHAIN_LOCK_TIMEOUT_SECONDS,
+	CLAIM_RETENTION_SECONDS,
+	DEFAULT_CLAIM_COOLDOWN_SECONDS,
+	Env,
+	USED_TOKEN_RETENTION_SECONDS,
+	getNumberEnv,
+} from '../env.js';
+import {isAddress, type Hex, type Address} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
-
-const PROSOPO_VERIFY_ENDPOINT = 'https://api.prosopo.io/siteverify';
-
-type VerifyResponse = {
-	verified: boolean;
-	[key: string]: unknown;
-};
+import {
+	estimateTransferCost,
+	getChainConfig,
+	getPublicClient,
+	getWalletClient,
+} from '../chains.js';
+import {hashToken, verifyProsopoCaptcha} from '../captcha.js';
 
 type ClaimRequest = {
 	token: string;
@@ -25,41 +25,69 @@ type ClaimRequest = {
 	address: string;
 };
 
-async function verifyProsopoCaptcha(
-	token: string,
-	secret: string,
-): Promise<boolean> {
-	const body = {
-		token,
-		secret,
-	};
+const TX_HASH_REGEX = /^0x[0-9a-fA-F]{64}$/;
 
-	const response = await fetch(PROSOPO_VERIFY_ENDPOINT, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-		},
-		body: JSON.stringify(body),
-	});
-
-	const result = (await response.json()) as VerifyResponse;
-	return result.verified === true;
+/**
+ * Best effort ip of the caller, used as a rate limiting bucket.
+ * Returns '' when the server sits behind no proxy that tells us: in that case
+ * the ip bucket is skipped entirely rather than lumping every user together.
+ */
+function getClientIp(c: Context): string {
+	const headers = ['cf-connecting-ip', 'x-real-ip', 'x-forwarded-for'];
+	for (const header of headers) {
+		const value = c.req.header(header);
+		if (value) {
+			// x-forwarded-for is a list, the left most entry is the client
+			const ip = value.split(',')[0].trim();
+			if (ip) {
+				return ip;
+			}
+		}
+	}
+	return '';
 }
 
-function parseChainConfig(
-	configValue: string,
-): {amount: string; rpcUrl: string} | null {
-	// Format: <amount>:<rpc_endpoint>
-	const colonIndex = configValue.indexOf(':');
-	if (colonIndex === -1) {
-		return null;
+// Waits for the per chain send lock instead of turning the caller away: a
+// dispense takes a few hundred milliseconds, so concurrent claims queue rather
+// than fail. Gives up after LOCK_WAIT_MS so a request never hangs.
+const LOCK_WAIT_MS = 12000;
+const LOCK_RETRY_INTERVAL_MS = 300;
+
+async function acquireChainLockWaiting(
+	storage: {
+		acquireChainLock: (
+			chainId: string,
+			now: number,
+			lockedUntil: number,
+		) => Promise<{acquired: boolean; lastNonce: number | null}>;
+	},
+	chainId: string,
+): Promise<{acquired: boolean; lastNonce: number | null}> {
+	const deadline = Date.now() + LOCK_WAIT_MS;
+	for (;;) {
+		const now = Math.floor(Date.now() / 1000);
+		const lock = await storage.acquireChainLock(
+			chainId,
+			now,
+			now + CHAIN_LOCK_TIMEOUT_SECONDS,
+		);
+		if (lock.acquired || Date.now() >= deadline) {
+			return lock;
+		}
+		await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_INTERVAL_MS));
 	}
-	const amount = configValue.substring(0, colonIndex);
-	const rpcUrl = configValue.substring(colonIndex + 1);
-	if (!amount || !rpcUrl) {
-		return null;
+}
+
+// Runs a promise outside of the response path, on platforms that support it.
+function background(c: Context, promise: Promise<unknown>): void {
+	const safe = promise.catch((err) => {
+		console.error('background task failed', err);
+	});
+	try {
+		c.executionCtx.waitUntil(safe);
+	} catch (err) {
+		// no execution context (node), the promise just runs on its own
 	}
-	return {amount, rpcUrl};
 }
 
 export function getAPI<CustomEnv extends Env>(
@@ -76,142 +104,335 @@ export function getAPI<CustomEnv extends Env>(
 		.get('/chain/:chainId', async (c) => {
 			const config = c.get('config');
 			const env = config.env;
-			const chainId = c.req.param('chainId');
 
-			// Validate chainId
-			const chainIdNum = parseInt(chainId, 10);
+			const chainIdNum = parseInt(c.req.param('chainId'), 10);
 			if (isNaN(chainIdNum) || chainIdNum <= 0) {
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
-			// Check for chain-specific config
-			const chainConfigKey = `CHAIN_${chainId}` as `CHAIN_${string}`;
-			const chainConfigValue = env[chainConfigKey];
-
-			if (!chainConfigValue) {
+			const lookup = getChainConfig(env, chainIdNum);
+			if (lookup.status === 'not-configured') {
 				return c.json(
-					{error: `Faucet not configured for chain ${chainId}`},
+					{error: `Faucet not configured for chain ${chainIdNum}`},
+					404,
+				);
+			}
+			if (lookup.status === 'invalid') {
+				console.error(
+					`invalid config for chain ${chainIdNum}: ${lookup.details}`,
+				);
+				return c.json({error: `Faucet misconfigured`}, 500);
+			}
+
+			// Note: the rpc endpoint is deliberately NOT returned, it is a server
+			// side secret. Clients follow their transaction through /tx instead.
+			return c.json({
+				chainId: chainIdNum,
+				amount: lookup.config.amount.toString(),
+			});
+		})
+		.get('/tx/:chainId/:txHash', async (c) => {
+			const config = c.get('config');
+			const env = config.env;
+
+			const chainIdNum = parseInt(c.req.param('chainId'), 10);
+			if (isNaN(chainIdNum) || chainIdNum <= 0) {
+				return c.json({error: 'Invalid chainId'}, 400);
+			}
+
+			const txHash = c.req.param('txHash');
+			if (!TX_HASH_REGEX.test(txHash)) {
+				return c.json({error: 'Invalid transaction hash'}, 400);
+			}
+
+			const lookup = getChainConfig(env, chainIdNum);
+			if (lookup.status !== 'ok') {
+				return c.json(
+					{error: `Faucet not configured for chain ${chainIdNum}`},
 					404,
 				);
 			}
 
-			const chainConfig = parseChainConfig(chainConfigValue);
-			if (!chainConfig) {
-				return c.json(
-					{error: `Invalid chain config for chain ${chainId}`},
-					500,
-				);
+			const publicClient = getPublicClient(lookup.config);
+			try {
+				const receipt = await publicClient.getTransactionReceipt({
+					hash: txHash as Hex,
+				});
+				return c.json({
+					status: receipt.status === 'success' ? 'success' : 'failed',
+					blockNumber: receipt.blockNumber.toString(),
+				});
+			} catch (err) {
+				// viem throws when the receipt is not available yet
+				return c.json({status: 'pending'});
 			}
-
-			return c.json({rpcUrl: chainConfig.rpcUrl, chainId: chainIdNum});
 		})
 		.post('/claim', async (c) => {
 			const config = c.get('config');
-			const env = config.env;
+			const {env, storage} = config;
 
-			// Check if captcha is disabled (for localhost development)
 			const captchaDisabled = env.DISABLE_CAPTCHA === 'true';
-
-			// Validate PROSOPO secret (only required if captcha is enabled)
 			const secret = env.PROSOPO_SITE_PRIVATE_KEY;
 			if (!captchaDisabled && !secret) {
 				return c.json({error: 'PROSOPO_SITE_PRIVATE_KEY not configured'}, 500);
 			}
 
-			// Validate FAUCET_PRIVATE_KEY
 			const faucetPrivateKey = env.FAUCET_PRIVATE_KEY;
 			if (!faucetPrivateKey) {
 				return c.json({error: 'FAUCET_PRIVATE_KEY not configured'}, 500);
 			}
 
-			const body = await c.req.json<ClaimRequest>();
+			let body: ClaimRequest;
+			try {
+				body = await c.req.json<ClaimRequest>();
+			} catch (err) {
+				return c.json({error: 'Invalid JSON body'}, 400);
+			}
 			const {token, chainId, address} = body;
 
-			// Validate required fields
 			if (!token) {
 				return c.json({error: 'Missing token'}, 400);
 			}
-
 			if (!chainId) {
 				return c.json({error: 'Missing chainId'}, 400);
 			}
-
 			if (!address) {
 				return c.json({error: 'Missing address'}, 400);
 			}
-
-			// Validate address format
 			if (!isAddress(address)) {
 				return c.json({error: 'Invalid Ethereum address'}, 400);
 			}
 
-			// Parse chainId
 			const chainIdNum = parseInt(chainId, 10);
 			if (isNaN(chainIdNum) || chainIdNum <= 0) {
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
-			// Check for chain-specific config (format: <amount>:<rpc_endpoint>)
-			const chainConfigKey = `CHAIN_${chainId}` as `CHAIN_${string}`;
-			const chainConfigValue = env[chainConfigKey];
-
-			if (!chainConfigValue) {
+			const lookup = getChainConfig(env, chainIdNum);
+			if (lookup.status === 'not-configured') {
 				return c.json(
-					{error: `Faucet not configured for chain ${chainId}`},
+					{error: `Faucet not configured for chain ${chainIdNum}`},
 					400,
 				);
 			}
-
-			const chainConfig = parseChainConfig(chainConfigValue);
-			if (!chainConfig) {
-				return c.json(
-					{
-						error: `Invalid chain config format for chain ${chainId}. Expected: <amount>:<rpc_endpoint>`,
-					},
-					500,
+			if (lookup.status === 'invalid') {
+				console.error(
+					`invalid config for chain ${chainIdNum}: ${lookup.details}`,
 				);
+				return c.json({error: 'Faucet misconfigured'}, 500);
 			}
+			const chainConfig = lookup.config;
 
-			// Verify captcha (skip if disabled for localhost development)
+			const now = Math.floor(Date.now() / 1000);
+			const ip = getClientIp(c);
+			const normalizedAddress = address.toLowerCase();
+			const chainIdKey = String(chainIdNum);
+
+			// ---------------------------------------------------------------
+			// 1. captcha: single use token, then provider verification
+			// ---------------------------------------------------------------
 			if (!captchaDisabled) {
-				const verified = await verifyProsopoCaptcha(token, secret!);
+				const tokenHash = await hashToken(token);
+				const fresh = await storage.burnToken(tokenHash, now);
+				if (!fresh) {
+					return c.json({error: 'Captcha token already used'}, 401);
+				}
 
-				if (!verified) {
+				const verification = await verifyProsopoCaptcha(token, secret!, {
+					failOpen: env.CAPTCHA_FAIL_OPEN === 'true',
+					ip: ip || undefined,
+				});
+				if (!verification.ok) {
+					if (verification.reason === 'unavailable') {
+						console.error(`captcha unavailable: ${verification.details}`);
+						return c.json(
+							{
+								error:
+									'Captcha verification is temporarily unavailable, please try again later',
+							},
+							503,
+						);
+					}
 					return c.json({error: 'Captcha verification failed'}, 401);
 				}
 			}
 
-			try {
-				// Create wallet client and send transaction
-				const account = privateKeyToAccount(faucetPrivateKey as Hex);
-				const {amount, rpcUrl} = chainConfig;
+			const publicClient = getPublicClient(chainConfig);
 
-				const walletClient = createWalletClient({
-					account,
-					chain: {
-						id: chainIdNum,
-						name: `Chain ${chainIdNum}`,
-						nativeCurrency: {name: 'ETH', symbol: 'ETH', decimals: 18},
-						rpcUrls: {
-							default: {http: [rpcUrl]},
-						},
-					},
-					transport: http(rpcUrl),
+			// ---------------------------------------------------------------
+			// 2. do not top up an address that already holds enough
+			// ---------------------------------------------------------------
+			const maxRecipientBalance =
+				env.MAX_RECIPIENT_BALANCE === undefined ||
+				env.MAX_RECIPIENT_BALANCE === ''
+					? chainConfig.amount * 10n
+					: BigInt(env.MAX_RECIPIENT_BALANCE);
+			if (maxRecipientBalance > 0n) {
+				try {
+					const recipientBalance = await publicClient.getBalance({
+						address: address as Address,
+					});
+					if (recipientBalance >= maxRecipientBalance) {
+						return c.json(
+							{
+								error:
+									'This address already holds enough funds on this chain, the faucet is for empty accounts',
+							},
+							400,
+						);
+					}
+				} catch (err) {
+					console.error('could not read recipient balance', err);
+					return c.json({error: 'Could not reach the chain rpc'}, 503);
+				}
+			}
+
+			// ---------------------------------------------------------------
+			// 3. rate limit: atomically reserve a slot for this address / ip
+			// ---------------------------------------------------------------
+			const addressCooldown = getNumberEnv(
+				env.CLAIM_COOLDOWN_SECONDS,
+				DEFAULT_CLAIM_COOLDOWN_SECONDS,
+			);
+			const ipCooldown = getNumberEnv(env.IP_COOLDOWN_SECONDS, addressCooldown);
+
+			const claimId = await storage.reserveClaim({
+				chainId: chainIdKey,
+				address: normalizedAddress,
+				ip,
+				amount: chainConfig.amount.toString(),
+				now,
+				addressCutoff: now - addressCooldown,
+				ipCutoff: now - ipCooldown,
+			});
+
+			if (claimId === null) {
+				const hit = await storage.getRateLimitHit({
+					chainId: chainIdKey,
+					address: normalizedAddress,
+					ip,
+					now,
+					addressCutoff: now - addressCooldown,
+					ipCutoff: now - ipCooldown,
+					addressCooldown,
+					ipCooldown,
 				});
+				const subject = hit.reason === 'address' ? 'This address' : 'You';
+				return c.json(
+					{
+						error: `${subject} already claimed recently, please wait ${formatDuration(
+							hit.retryAfter,
+						)}`,
+						retryAfter: hit.retryAfter,
+					},
+					429,
+					{'Retry-After': String(hit.retryAfter)},
+				);
+			}
 
+			// From here on, any failure must give the reservation back.
+			const abort = async (
+				message: string,
+				status: 400 | 500 | 503,
+			): Promise<Response> => {
+				await storage.cancelClaim(claimId).catch((err) => {
+					console.error('could not cancel claim reservation', err);
+				});
+				return c.json({error: message}, status);
+			};
+
+			const account = privateKeyToAccount(faucetPrivateKey as Hex);
+
+			// ---------------------------------------------------------------
+			// 4. can the faucet still pay?
+			// ---------------------------------------------------------------
+			try {
+				const faucetBalance = await publicClient.getBalance({
+					address: account.address,
+				});
+				const gasCost = await estimateTransferCost(publicClient);
+				if (faucetBalance < chainConfig.amount + gasCost) {
+					console.error(
+						`faucet ${account.address} is out of funds on chain ${chainIdNum}: balance ${faucetBalance}, needs ${
+							chainConfig.amount + gasCost
+						}`,
+					);
+					return abort(
+						'The faucet is temporarily out of funds, please try again later',
+						503,
+					);
+				}
+			} catch (err) {
+				console.error('could not check faucet balance', err);
+				return abort('Could not reach the chain rpc', 503);
+			}
+
+			// ---------------------------------------------------------------
+			// 5. serialise sending so concurrent claims cannot reuse a nonce
+			// ---------------------------------------------------------------
+			const lock = await acquireChainLockWaiting(storage, chainIdKey);
+			if (!lock.acquired) {
+				return abort(
+					'The faucet is busy dispensing other claims, please try again in a few seconds',
+					503,
+				);
+			}
+
+			let nonceUsed: number | null = null;
+			try {
+				const pendingNonce = await publicClient.getTransactionCount({
+					address: account.address,
+					blockTag: 'pending',
+				});
+				// the chain is the source of truth, our own counter only guards
+				// against two claims reading the same pending nonce
+				const nonce =
+					lock.lastNonce === null
+						? pendingNonce
+						: Math.max(lock.lastNonce + 1, pendingNonce);
+
+				const walletClient = getWalletClient(chainConfig, account);
 				const txHash = await walletClient.sendTransaction({
 					to: address as Address,
-					value: BigInt(amount),
+					value: chainConfig.amount,
+					nonce,
 				});
+				nonceUsed = nonce;
+
+				await storage.releaseChainLock(chainIdKey, nonceUsed);
+				await storage.recordClaimTx(claimId, txHash);
+
+				background(
+					c,
+					storage.cleanup(
+						now - USED_TOKEN_RETENTION_SECONDS,
+						now - CLAIM_RETENTION_SECONDS,
+					),
+				);
 
 				return c.json({success: true, txHash});
 			} catch (err) {
 				console.error('Transaction error:', err);
+				await storage.releaseChainLock(chainIdKey, nonceUsed).catch((e) => {
+					console.error('could not release chain lock', e);
+				});
 				const errorMessage =
 					err instanceof Error ? err.message : 'Transaction failed';
-				return c.json({error: errorMessage}, 500);
+				return abort(errorMessage, 500);
 			}
 		});
 
 	return app;
+}
+
+function formatDuration(seconds: number): string {
+	if (seconds < 60) {
+		return `${seconds} second${seconds === 1 ? '' : 's'}`;
+	}
+	const minutes = Math.ceil(seconds / 60);
+	if (minutes < 60) {
+		return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+	}
+	const hours = Math.ceil(minutes / 60);
+	return `${hours} hour${hours === 1 ? '' : 's'}`;
 }

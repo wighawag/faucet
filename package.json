@@ -29,7 +29,9 @@
     "build:copy-static": "pnpm build:copy-static:nodejs && pnpm build:copy-static:cf",
     "build": "pnpm build:frontend && pnpm build:copy-static && ldenv pnpm run -r build",
     "---------------------- DEPLOY ----------------------": "",
-    "deploy:cf": "pnpm run --filter faucet-server-server-cf-worker deploy",
+    "deploy:cf": "pnpm run --filter faucet-server-cf-worker deploy:production",
+    "cf-worker:create-db": "pnpm run --filter faucet-server-cf-worker create-db",
+    "cf-worker:init-db": "pnpm run --filter faucet-server-cf-worker init-db:remote",
     "---------------------- RUN FULL LOCAL SETUP ----------------------": "",
     "stop": "cross-var zellij kill-session $npm_package_name",
     "start": "cross-var zellij-launcher a $npm_package_name || cross-var ldenv -d localhost zellij -n zellij.kdl -s $npm_package_name"

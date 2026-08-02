@@ -12,14 +12,22 @@ directory = "./static"
 enabled = true
 head_sampling_rate = 1 # optional. default = 1.
 
-# D1 database binding
-[[d1_databases]]
-binding = "DB"
-database_name = "template-agnostic-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+# Everything below lives under [env.production] because bindings and vars are
+# NOT inherited by named environments, and every script here deploys with
+# `-e production`.
 
 [env.production]
-# Production database_id should be set via wrangler CLI or Cloudflare dashboard
 
-[triggers]
-crons = ["* * * * *", "*/1 * * * *", "*/2 * * * *"]
+[env.production.vars]
+# Origins allowed to call the api cross-origin. The faucet frontend itself is
+# served from the same origin, so this only concerns other sites.
+CORS_ORIGINS = "https://jolly-roger.eth.limo"
+
+# D1 database, used for claim rate limiting, captcha token replay protection
+# and nonce serialisation. Create it once with:
+#   pnpm create-db
+# then paste the returned database_id below and run `pnpm init-db:remote`.
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "faucet-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

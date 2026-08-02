@@ -1,6 +1,6 @@
 <script lang="ts">
 	import {ProcaptchaComponent} from '@prosopo/svelte-procaptcha-wrapper';
-	import {createPublicClient, http, type Hex} from 'viem';
+	import {formatEther} from 'viem';
 	import {Button} from '$lib/components/ui/button';
 	import * as Card from '$lib/components/ui/card';
 	import * as Alert from '$lib/components/ui/alert';
@@ -10,6 +10,7 @@
 	// Fetch server config to check if captcha is disabled
 	let captchaDisabled = false;
 	let configLoaded = false;
+	let amount = '';
 	let captchaToken = '';
 	let result = '';
 	let txHash = '';
@@ -42,9 +43,26 @@
 			}
 		} catch (err) {
 			console.error('Failed to load config:', err);
-		} finally {
-			configLoaded = true;
 		}
+
+		// Tells the user upfront how much they get, and whether this chain is
+		// served at all, rather than after they solved a captcha.
+		if (chainId) {
+			try {
+				const response = await fetch(`/api/chain/${chainId}`);
+				const chain = await response.json();
+				if (response.ok) {
+					amount = formatEther(BigInt(chain.amount));
+				} else {
+					error = chain.error || `Chain ${chainId} is not supported`;
+					hasFatalError = true;
+				}
+			} catch (err) {
+				console.error('Failed to load chain config:', err);
+			}
+		}
+
+		configLoaded = true;
 	}
 	loadConfig();
 
@@ -75,37 +93,34 @@
 		error = '';
 	};
 
+	// The rpc endpoint is a server side secret, so the server follows the
+	// transaction for us and we just poll it.
 	async function waitForConfirmation(hash: string): Promise<void> {
 		isPendingConfirmation = true;
 		confirmations = 0;
 
+		const pollIntervalMs = 2500;
+		const timeoutMs = 5 * 60 * 1000;
+		const deadline = Date.now() + timeoutMs;
+
 		try {
-			// Fetch chain config to get RPC URL
-			const chainResponse = await fetch(`/api/chain/${chainId}`);
-			if (!chainResponse.ok) {
-				throw new Error('Failed to get chain configuration');
+			let status = 'pending';
+			while (status === 'pending') {
+				if (Date.now() > deadline) {
+					throw new Error(
+						'Timed out waiting for the transaction to be included',
+					);
+				}
+				await new Promise((r) => setTimeout(r, pollIntervalMs));
+				const response = await fetch(`/api/tx/${chainId}/${hash}`);
+				if (!response.ok) {
+					throw new Error('Failed to follow the transaction');
+				}
+				const data = await response.json();
+				status = data.status;
 			}
-			const chainConfig = await chainResponse.json();
 
-			const client = createPublicClient({
-				chain: {
-					id: parseInt(chainId, 10),
-					name: `Chain ${chainId}`,
-					nativeCurrency: {name: 'ETH', symbol: 'ETH', decimals: 18},
-					rpcUrls: {
-						default: {http: [chainConfig.rpcUrl]},
-					},
-				},
-				transport: http(chainConfig.rpcUrl),
-			});
-
-			// Wait for transaction receipt with at least 1 confirmation
-			const receipt = await client.waitForTransactionReceipt({
-				hash: hash as Hex,
-				confirmations: 1,
-			});
-
-			if (receipt.status === 'success') {
+			if (status === 'success') {
 				confirmations = 1;
 				result = 'Transaction confirmed!';
 
@@ -245,6 +260,12 @@
 						<span class="text-muted-foreground">Chain ID</span>
 						<span class="font-medium">{chainId}</span>
 					</div>
+					{#if amount}
+						<div class="flex items-center justify-between text-sm">
+							<span class="text-muted-foreground">Amount</span>
+							<span class="font-medium">{amount} ETH</span>
+						</div>
+					{/if}
 					<div class="flex items-center justify-between text-sm">
 						<span class="text-muted-foreground">Recipient</span>
 						<code
@@ -270,7 +291,7 @@
 							>Captcha disabled for local development</Alert.Description
 						>
 					</Alert.Root>
-				{:else}
+				{:else if !hasFatalError}
 					<div class="flex justify-center">
 						<ProcaptchaComponent
 							{siteKey}

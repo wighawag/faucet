@@ -69,7 +69,16 @@ async function wrapWithLogger(
 }
 
 export const app = createServer<CloudflareEnv>({
-	getDB: (c) => new RemoteD1(c.env.DB),
+	getDB: (c) => {
+		if (!c.env.DB) {
+			// rate limiting, captcha replay protection and nonce serialisation all
+			// need it, so dispensing without it would be unsafe
+			throw new Error(
+				`the D1 binding "DB" is missing: add it under [env.production] in wrangler.toml and run "pnpm init-db:remote"`,
+			);
+		}
+		return new RemoteD1(c.env.DB);
+	},
 	getEnv: (c) => c.env,
 });
 
