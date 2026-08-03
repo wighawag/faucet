@@ -278,10 +278,9 @@ cd ../..
 
 Point `CORS_ORIGINS` at the site that will open the faucet popup, in `[env.production.vars]` of `wrangler.toml`. Leave it out entirely if only the faucet page itself calls the api.
 
-Build and deploy. The captcha site key is inlined into the bundle at build time, so it has to be present in this exact command (or in `packages/frontend/.env.local`):
+Build and deploy. The captcha site key is inlined into the bundle at build time, so it has to be present in either `packages/frontend/.env.local` or as `VITE_PROSOPO_SITE_KEY` in the environment. The `deploy:cf` script runs the full build first, so there is no way to deploy without the site key being set:
 
 ```bash
-VITE_PROSOPO_SITE_KEY=your_site_key pnpm build
 pnpm deploy:cf
 ```
 
@@ -336,7 +335,7 @@ Then open `$FAUCET/?chainId=11155111&address=0xYourAddress` in a browser, solve 
 
 | Symptom | Cause |
 |---------|-------|
-| Build fails with `VITE_PROSOPO_SITE_KEY is not set` | Working as intended: pass the site key to `pnpm build`, or `ALLOW_NO_CAPTCHA=true` if the server runs with `DISABLE_CAPTCHA=true` |
+| Build fails with `VITE_PROSOPO_SITE_KEY is not set` | Working as intended: set the site key in `packages/frontend/.env.local` or pass `VITE_PROSOPO_SITE_KEY=...` to `pnpm build`. The `deploy:cf` script runs the build first, so there is no way to deploy without it. Use `ALLOW_NO_CAPTCHA=true` only if the server runs with `DISABLE_CAPTCHA=true` |
 | Claim button never enables | The captcha widget got no token: wrong site key, or your domain is not allowlisted in the Prosopo portal |
 | `the D1 binding "DB" is missing` | `database_id` was never filled in, or the binding is not under `[env.production]` |
 | `no such table: Claims` | `pnpm cf-worker:init-db` was not run against the remote database |
