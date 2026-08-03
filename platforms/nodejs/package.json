@@ -14,7 +14,7 @@
     "static"
   ],
   "dependencies": {
-    "@hono/node-server": "^1.19.12",
+    "@hono/node-server": "^2.0.12",
     "@libsql/client": "^0.17.2",
     "commander": "^14.0.3",
     "faucet-server-app": "workspace:*",
