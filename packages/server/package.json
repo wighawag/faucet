@@ -1,6 +1,6 @@
 {
   "name": "faucet-server-app",
-  "version": "0.0.6",
+  "version": "0.1.0",
   "description": "server app",
   "license": "MIT",
   "publishConfig": {
