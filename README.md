@@ -147,7 +147,7 @@ CHAIN_11155111=10000000000000000:https://eth-sepolia.g.alchemy.com/v2/YOUR_KEY
 CHAIN_421614=10000000000000000:https://sepolia-rollup.arbitrum.io/rpc
 ```
 
-The rpc endpoint is treated as a **secret**: it is never returned to clients, so it is safe to embed a provider api key in it. Set it with `wrangler secret put` rather than as a plain var.
+The rpc endpoint is treated as a **secret**: it is never returned to clients, so it is safe to embed a provider api key in it. Set it with `pnpm exec wrangler secret put` rather than as a plain var.
 
 #### Abuse protection
 
@@ -251,7 +251,7 @@ The rpc endpoint never leaves the server, so an api key in that url is safe. Tre
 Log in to Cloudflare first, everything below talks to your account:
 
 ```bash
-npx wrangler login
+pnpm --filter faucet-server-cf-worker exec wrangler login
 ```
 
 The faucet needs a D1 database for its rate limits. Create it once:
@@ -266,13 +266,13 @@ Paste the id it prints into [`wrangler.toml`](platforms/cf-worker/wrangler.toml)
 pnpm cf-worker:init-db
 ```
 
-Set the secrets. They are environment scoped, and every script here deploys with `-e production`, so the `--env production` flag is not optional:
+Set the secrets. They are environment scoped, and every script here deploys with `-e production`, so the `--env production` flag is not optional. Wrangler is a devDependency, so use `pnpm exec` from inside the `cf-worker` package to run it:
 
 ```bash
 cd platforms/cf-worker
-wrangler secret put PROSOPO_SITE_PRIVATE_KEY --env production
-wrangler secret put FAUCET_PRIVATE_KEY --env production
-wrangler secret put CHAIN_11155111 --env production   # 10000000000000000:https://...
+pnpm exec wrangler secret put PROSOPO_SITE_PRIVATE_KEY --env production
+pnpm exec wrangler secret put FAUCET_PRIVATE_KEY --env production
+pnpm exec wrangler secret put CHAIN_11155111 --env production   # 10000000000000000:https://...
 cd ../..
 ```
 
