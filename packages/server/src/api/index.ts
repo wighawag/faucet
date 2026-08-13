@@ -12,6 +12,7 @@ import {
 import {isAddress, type Hex, type Address} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
 import {
+	estimateArbitraryTxCost,
 	estimateTransferCost,
 	getChainConfig,
 	getPublicClient,
@@ -23,6 +24,14 @@ type ClaimRequest = {
 	token: string;
 	chainId: string;
 	address: string;
+};
+
+type ExecuteRequest = {
+	token: string;
+	chainId: string;
+	to: string;
+	value?: string;
+	data?: string;
 };
 
 const TX_HASH_REGEX = /^0x[0-9a-fA-F]{64}$/;
@@ -395,6 +404,324 @@ export function getAPI<CustomEnv extends Env>(
 				const txHash = await walletClient.sendTransaction({
 					to: address as Address,
 					value: chainConfig.amount,
+					nonce,
+				});
+				nonceUsed = nonce;
+
+				await storage.releaseChainLock(chainIdKey, nonceUsed);
+				await storage.recordClaimTx(claimId, txHash);
+
+				background(
+					c,
+					storage.cleanup(
+						now - USED_TOKEN_RETENTION_SECONDS,
+						now - CLAIM_RETENTION_SECONDS,
+					),
+				);
+
+				return c.json({success: true, txHash});
+			} catch (err) {
+				console.error('Transaction error:', err);
+				await storage.releaseChainLock(chainIdKey, nonceUsed).catch((e) => {
+					console.error('could not release chain lock', e);
+				});
+				const errorMessage =
+					err instanceof Error ? err.message : 'Transaction failed';
+				return abort(errorMessage, 500);
+			}
+		})
+		.post('/execute', async (c) => {
+			const config = c.get('config');
+			const {env, storage} = config;
+
+			const captchaDisabled = env.DISABLE_CAPTCHA === 'true';
+			const secret = env.PROSOPO_SITE_PRIVATE_KEY;
+			if (!captchaDisabled && !secret) {
+				return c.json({error: 'PROSOPO_SITE_PRIVATE_KEY not configured'}, 500);
+			}
+
+			const faucetPrivateKey = env.FAUCET_PRIVATE_KEY;
+			if (!faucetPrivateKey) {
+				return c.json({error: 'FAUCET_PRIVATE_KEY not configured'}, 500);
+			}
+
+			let body: ExecuteRequest;
+			try {
+				body = await c.req.json<ExecuteRequest>();
+			} catch (err) {
+				return c.json({error: 'Invalid JSON body'}, 400);
+			}
+			const {token, chainId, to, value: valueStr = '0', data: dataStr = '0x'} = body;
+
+			if (!token) {
+				return c.json({error: 'Missing token'}, 400);
+			}
+			if (!chainId) {
+				return c.json({error: 'Missing chainId'}, 400);
+			}
+			if (!to) {
+				return c.json({error: 'Missing to'}, 400);
+			}
+			if (!isAddress(to)) {
+				return c.json({error: 'Invalid Ethereum address'}, 400);
+			}
+
+			let parsedValue: bigint;
+			try {
+				parsedValue = BigInt(valueStr);
+				if (parsedValue < 0n) {
+					return c.json({error: 'value must be non-negative'}, 400);
+				}
+			} catch {
+				return c.json({error: 'Invalid value: must be a non-negative integer'}, 400);
+			}
+
+			if (!dataStr.startsWith('0x')) {
+				return c.json({error: 'data must start with 0x'}, 400);
+			}
+			// Validate hex
+			try {
+				const hex = dataStr.slice(2);
+				if (hex.length % 2 !== 0) {
+					return c.json({error: 'data must have even number of hex characters'}, 400);
+				}
+				BigInt('0x' + hex);
+			} catch {
+				return c.json({error: 'data contains invalid hex characters'}, 400);
+			}
+
+			const chainIdNum = parseInt(chainId, 10);
+			if (isNaN(chainIdNum) || chainIdNum <= 0) {
+				return c.json({error: 'Invalid chainId'}, 400);
+			}
+
+			const lookup = getChainConfig(env, chainIdNum);
+			if (lookup.status === 'not-configured') {
+				return c.json(
+					{error: `Faucet not configured for chain ${chainIdNum}`},
+					400,
+				);
+			}
+			if (lookup.status === 'invalid') {
+				console.error(
+					`invalid config for chain ${chainIdNum}: ${lookup.details}`,
+				);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const chainConfig = lookup.config;
+
+			const now = Math.floor(Date.now() / 1000);
+			const ip = getClientIp(c);
+			const normalizedTo = to.toLowerCase();
+			const chainIdKey = String(chainIdNum);
+
+			// ---------------------------------------------------------------
+			// 1. captcha: single use token, then provider verification
+			// ---------------------------------------------------------------
+			if (!captchaDisabled) {
+				const tokenHash = await hashToken(token);
+				const fresh = await storage.burnToken(tokenHash, now);
+				if (!fresh) {
+					return c.json({error: 'Captcha token already used'}, 401);
+				}
+
+				const verification = await verifyProsopoCaptcha(token, secret!, {
+					failOpen: env.CAPTCHA_FAIL_OPEN === 'true',
+					ip: ip || undefined,
+				});
+				if (!verification.ok) {
+					if (verification.reason === 'unavailable') {
+						console.error(`captcha unavailable: ${verification.details}`);
+						return c.json(
+							{
+								error:
+									'Captcha verification is temporarily unavailable, please try again later',
+							},
+							503,
+						);
+					}
+					return c.json({error: 'Captcha verification failed'}, 401);
+				}
+			}
+
+			const publicClient = getPublicClient(chainConfig);
+
+			// ---------------------------------------------------------------
+			// 2. do not top up an address that already holds enough
+			// ---------------------------------------------------------------
+			const maxRecipientBalance =
+				env.MAX_RECIPIENT_BALANCE === undefined ||
+				env.MAX_RECIPIENT_BALANCE === ''
+					? chainConfig.amount * 10n
+					: BigInt(env.MAX_RECIPIENT_BALANCE);
+			if (maxRecipientBalance > 0n) {
+				try {
+					const recipientBalance = await publicClient.getBalance({
+						address: to as Address,
+					});
+					if (recipientBalance >= maxRecipientBalance) {
+						return c.json(
+							{
+								error:
+									'This address already holds enough funds on this chain, the faucet is for empty accounts',
+							},
+							400,
+						);
+					}
+				} catch (err) {
+					console.error('could not read recipient balance', err);
+					return c.json({error: 'Could not reach the chain rpc'}, 503);
+				}
+			}
+
+			// ---------------------------------------------------------------
+			// 3. rate limit: atomically reserve a slot for this address / ip
+			// ---------------------------------------------------------------
+			const addressCooldown = getNumberEnv(
+				env.CLAIM_COOLDOWN_SECONDS,
+				DEFAULT_CLAIM_COOLDOWN_SECONDS,
+			);
+			const ipCooldown = getNumberEnv(env.IP_COOLDOWN_SECONDS, addressCooldown);
+
+			const claimId = await storage.reserveClaim({
+				chainId: chainIdKey,
+				address: normalizedTo,
+				ip,
+				amount: chainConfig.amount.toString(),
+				now,
+				addressCutoff: now - addressCooldown,
+				ipCutoff: now - ipCooldown,
+			});
+
+			if (claimId === null) {
+				const hit = await storage.getRateLimitHit({
+					chainId: chainIdKey,
+					address: normalizedTo,
+					ip,
+					now,
+					addressCutoff: now - addressCooldown,
+					ipCutoff: now - ipCooldown,
+					addressCooldown,
+					ipCooldown,
+				});
+				const subject = hit.reason === 'address' ? 'This address' : 'You';
+				return c.json(
+					{
+						error: `${subject} already claimed recently, please wait ${formatDuration(
+							hit.retryAfter,
+						)}`,
+						retryAfter: hit.retryAfter,
+					},
+					429,
+					{'Retry-After': String(hit.retryAfter)},
+				);
+			}
+
+			// From here on, any failure must give the reservation back.
+			const abort = async (
+				message: string,
+				status: 400 | 500 | 503,
+			): Promise<Response> => {
+				await storage.cancelClaim(claimId).catch((err) => {
+					console.error('could not cancel claim reservation', err);
+				});
+				return c.json({error: message}, status);
+			};
+
+			const account = privateKeyToAccount(faucetPrivateKey as Hex);
+
+			// ---------------------------------------------------------------
+			// 4. simulate: dry run to catch reverts before paying gas
+			// ---------------------------------------------------------------
+			try {
+				await publicClient.call({
+					to: to as Address,
+					value: parsedValue,
+					data: dataStr as Hex,
+					account: account.address,
+				});
+			} catch (err) {
+				const errorMsg =
+					err instanceof Error ? err.message : 'Simulation failed';
+				console.error('Simulation reverted:', errorMsg);
+				return abort(`Transaction would revert: ${errorMsg}`, 400);
+			}
+
+			// ---------------------------------------------------------------
+			// 5. estimate gas + budget check
+			// ---------------------------------------------------------------
+			const gasEstimate = await estimateArbitraryTxCost(publicClient, {
+				to: to as Address,
+				value: parsedValue,
+				data: dataStr as Hex,
+				from: account.address,
+			});
+
+			const gasBuffer = 1.2;
+			const bufferedGasLimit = BigInt(
+				Math.ceil(Number(gasEstimate.gasLimit) * gasBuffer),
+			);
+			const totalCost =
+				bufferedGasLimit * gasEstimate.maxFeePerGas + parsedValue;
+
+			if (totalCost > chainConfig.amount) {
+				return abort(
+					`Estimated cost ${totalCost} exceeds allowance ${chainConfig.amount}. Reduce value or calldata.`,
+					400,
+				);
+			}
+
+			// ---------------------------------------------------------------
+			// 6. can the faucet still pay?
+			// ---------------------------------------------------------------
+			try {
+				const faucetBalance = await publicClient.getBalance({
+					address: account.address,
+				});
+				if (faucetBalance < totalCost) {
+					console.error(
+						`faucet ${account.address} is out of funds on chain ${chainIdNum}: balance ${faucetBalance}, needs ${totalCost}`,
+					);
+					return abort(
+						'The faucet is temporarily out of funds, please try again later',
+						503,
+					);
+				}
+			} catch (err) {
+				console.error('could not check faucet balance', err);
+				return abort('Could not reach the chain rpc', 503);
+			}
+
+			// ---------------------------------------------------------------
+			// 7. serialise sending so concurrent claims cannot reuse a nonce
+			// ---------------------------------------------------------------
+			const lock = await acquireChainLockWaiting(storage, chainIdKey);
+			if (!lock.acquired) {
+				return abort(
+					'The faucet is busy dispensing other claims, please try again in a few seconds',
+					503,
+				);
+			}
+
+			let nonceUsed: number | null = null;
+			try {
+				const pendingNonce = await publicClient.getTransactionCount({
+					address: account.address,
+					blockTag: 'pending',
+				});
+				// the chain is the source of truth, our own counter only guards
+				// against two claims reading the same pending nonce
+				const nonce =
+					lock.lastNonce === null
+						? pendingNonce
+						: Math.max(lock.lastNonce + 1, pendingNonce);
+
+				const walletClient = getWalletClient(chainConfig, account);
+				const txHash = await walletClient.sendTransaction({
+					to: to as Address,
+					value: parsedValue,
+					data: dataStr as Hex,
+					gas: bufferedGasLimit,
 					nonce,
 				});
 				nonceUsed = nonce;

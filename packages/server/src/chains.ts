@@ -1,4 +1,4 @@
-import {createPublicClient, createWalletClient, http, type Chain} from 'viem';
+import {createPublicClient, createWalletClient, http, type Chain, type Address, type Hex} from 'viem';
 import type {PrivateKeyAccount} from 'viem/accounts';
 import {Env} from './env.js';
 
@@ -107,4 +107,52 @@ export async function estimateTransferCost(
 	} catch (err) {
 		return 0n;
 	}
+}
+
+/**
+ * Result of estimating gas for an arbitrary transaction.
+ */
+export type ArbitraryTxCost = {
+	gasLimit: bigint;
+	maxFeePerGas: bigint;
+	totalCost: bigint;
+};
+
+/**
+ * Estimate the gas limit and fee per gas for an arbitrary transaction.
+ * Returns the gas limit (from estimateGas), maxFeePerGas (from estimateFeesPerGas),
+ * and totalCost (gasLimit * maxFeePerGas).
+ */
+export async function estimateArbitraryTxCost(
+	publicClient: ReturnType<typeof getPublicClient>,
+	tx: {
+		to: Address;
+		value: bigint;
+		data: Hex;
+		from: Address;
+	},
+): Promise<ArbitraryTxCost> {
+	const [gasLimit, fees] = await Promise.all([
+		publicClient.estimateGas({
+			to: tx.to,
+			value: tx.value,
+			data: tx.data,
+			account: tx.from,
+		}),
+		publicClient.estimateFeesPerGas().catch(async () => {
+			// chain without eip-1559 support, fall through to gas price
+			const gasPrice = await publicClient.getGasPrice();
+			return {
+				maxFeePerGas: gasPrice,
+				maxPriorityFeePerGas: 0n,
+			};
+		}),
+	]);
+
+	const maxFeePerGas = fees.maxFeePerGas || (await publicClient.getGasPrice());
+	return {
+		gasLimit,
+		maxFeePerGas,
+		totalCost: gasLimit * maxFeePerGas,
+	};
 }

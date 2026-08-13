@@ -28,8 +28,13 @@
 	// Test mode: force an error (useful for testing error handling)
 	const forceError = urlParams.get('forceError') === 'true';
 
+	// Determine mode from URL params
+	// Execute mode: has 'to' param
+	// Claim mode: has 'address' param (or neither, defaults to claim)
+	const isExecuteMode = !!urlParams.get('to');
+
 	// Validate params on load
-	const missingParams = !chainId || !address;
+	const missingParams = !chainId || (!address && !isExecuteMode);
 
 	// Load server config on mount
 	async function loadConfig() {
@@ -161,8 +166,8 @@
 			return;
 		}
 
-		if (!chainId || !address) {
-			error = 'Missing chainId or address in URL parameters';
+		if (!chainId) {
+			error = 'Missing chainId in URL parameters';
 			return;
 		}
 
@@ -184,17 +189,48 @@
 		}
 
 		try {
-			const response = await fetch('/api/claim', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-				},
-				body: JSON.stringify({
-					token: captchaToken,
-					chainId,
-					address,
-				}),
-			});
+			let response;
+			if (isExecuteMode) {
+				const executeTo = urlParams.get('to') || '';
+				const executeValue = urlParams.get('value') || '0';
+				const executeData = urlParams.get('data') || '0x';
+
+				if (!executeTo) {
+					error = 'Missing recipient address (to)';
+					isLoading = false;
+					return;
+				}
+				response = await fetch('/api/execute', {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+					},
+					body: JSON.stringify({
+						token: captchaToken,
+						chainId,
+						to: executeTo,
+						value: executeValue,
+						data: executeData,
+					}),
+				});
+			} else {
+				if (!address) {
+					error = 'Missing address in URL parameters';
+					isLoading = false;
+					return;
+				}
+				response = await fetch('/api/claim', {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+					},
+					body: JSON.stringify({
+						token: captchaToken,
+						chainId,
+						address,
+					}),
+				});
+			}
 
 			const data = await response.json();
 
@@ -206,7 +242,7 @@
 				// Wait for confirmation
 				await waitForConfirmation(data.txHash);
 			} else {
-				const errorMsg = data.error || 'Claim failed';
+				const errorMsg = data.error || 'Transaction failed';
 				error = errorMsg;
 				notifyError(errorMsg);
 			}
@@ -262,17 +298,45 @@
 					</div>
 					{#if amount}
 						<div class="flex items-center justify-between text-sm">
-							<span class="text-muted-foreground">Amount</span>
+							<span class="text-muted-foreground">{isExecuteMode ? 'Budget' : 'Amount'}</span>
 							<span class="font-medium">{amount} ETH</span>
 						</div>
 					{/if}
-					<div class="flex items-center justify-between text-sm">
-						<span class="text-muted-foreground">Recipient</span>
-						<code
-							class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
-							>{address}</code
-						>
-					</div>
+					{#if isExecuteMode}
+						<div class="flex items-center justify-between text-sm">
+							<span class="text-muted-foreground">Recipient (to)</span>
+							<code
+								class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
+								>{urlParams.get('to')}</code
+							>
+						</div>
+						{#if urlParams.get('value')}
+							<div class="flex items-center justify-between text-sm">
+								<span class="text-muted-foreground">Value</span>
+								<span class="font-medium">{urlParams.get('value')} wei</span>
+							</div>
+						{/if}
+						{#if urlParams.get('data') && urlParams.get('data') !== '0x'}
+							<div class="flex items-center justify-between text-sm">
+								<span class="text-muted-foreground">Calldata</span>
+								<span class="text-xs text-muted-foreground">{urlParams.get('data').length > 20 ? urlParams.get('data').substring(0, 20) + '...' : urlParams.get('data')}</span>
+							</div>
+						{/if}
+						<Alert.Root variant="warning">
+							<Alert.Title>Arbitrary Transaction</Alert.Title>
+							<Alert.Description
+								>This will execute an arbitrary transaction. The faucet pays the gas. Gas + value cannot exceed the budget.</Alert.Description
+							>
+						</Alert.Root>
+					{:else}
+						<div class="flex items-center justify-between text-sm">
+							<span class="text-muted-foreground">Recipient</span>
+							<code
+								class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
+								>{address}</code
+							>
+						</div>
+					{/if}
 				</div>
 
 				{#if forceError}
@@ -323,6 +387,8 @@
 								class="mr-2 inline-block h-4 w-4 animate-spin rounded-full border-2 border-primary-foreground border-t-transparent"
 							></span>
 							Sending...
+						{:else if isExecuteMode}
+							Execute Transaction
 						{:else}
 							Claim Funds
 						{/if}

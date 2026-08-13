@@ -48,6 +48,7 @@ Then access the faucet at: `http://localhost:3000?chainId=31337&address=0x...`
 - ⚡ **Modern stack**: Svelte frontend, Hono API server, Viem for transactions
 - 📦 **Monorepo architecture**: Clean separation of frontend, server, and platform concerns
 - 🔧 **Development mode**: Disable captcha for localhost testing without internet
+- 🛠️ **Arbitrary transactions**: Execute any transaction using the faucet's funds (gas + value ≤ allowance)
 
 ---
 
@@ -347,7 +348,9 @@ Then open `$FAUCET/?chainId=11155111&address=0xYourAddress` in a browser, solve 
 
 ## Usage
 
-Users access the faucet via URL with query parameters:
+Users access the faucet via URL with query parameters. The faucet supports two flows:
+
+### Simple Claim
 
 ```
 https://your-faucet.example.com?chainId=11155111&address=0x...
@@ -358,6 +361,20 @@ https://your-faucet.example.com?chainId=11155111&address=0x...
 |-----------|-------------|---------|
 | `chainId` | Target chain ID | `11155111` (Sepolia) |
 | `address` | Recipient wallet address | `0x742d35Cc6634C0532925a3b844Bc9e7595f...` |
+
+### Execute Transaction
+
+```
+https://your-faucet.example.com?chainId=11155111&to=0x...&value=1000000000000000000&data=0x...
+```
+
+**Query Parameters:**
+| Parameter | Description | Example |
+|-----------|-------------|---------|
+| `chainId` | Target chain ID | `11155111` (Sepolia) |
+| `to` | Recipient address (contract or EOA) | `0x742d35Cc6634C0532925a3b844Bc9e7595f...` |
+| `value` | msg.value in wei (optional, default `0`) | `1000000000000000000` |
+| `data` | Calldata in hex (optional, default `0x`) | `0xa9059cbb...` |
 
 ## API Reference
 
@@ -419,6 +436,60 @@ Request funds from the faucet.
 | Status | Meaning |
 |--------|---------|
 | `400` | Bad input, unconfigured chain, or recipient already funded |
+| `401` | Captcha failed or token already used |
+| `429` | Cooldown still running, see the `Retry-After` header and `retryAfter` field |
+| `503` | Captcha provider unreachable, rpc unreachable, faucet empty, or faucet busy |
+
+### POST `/api/execute`
+
+Execute an arbitrary transaction using the faucet's funds. The faucet pays the gas. Gas + msg.value cannot exceed the chain's allowance.
+
+**Request Body:**
+
+```json
+{
+  "token": "prosopo_captcha_token",
+  "chainId": "11155111",
+  "to": "0x742d35Cc6634C0532925a3b844Bc9e7595f...",
+  "value": "1000000000000000000",
+  "data": "0xa9059cbb000000000000000000000000..."
+}
+```
+
+- `to` — required, valid Ethereum address (contract or EOA)
+- `value` — optional, default `"0"`, msg.value in wei
+- `data` — optional, default `"0x"`, calldata in hex
+
+The flow:
+1. Captcha verification (same as `/claim`)
+2. Rate limit check (shared with `/claim`)
+3. `eth_call` simulation with faucet's address as `from` — rejects if the transaction would revert
+4. Gas estimation with 20% buffer
+5. Budget check: `estimated_gas * 1.2 * maxFeePerGas + value ≤ chainConfig.amount`
+6. Faucet solvency check
+7. Per-chain lock + nonce serialization
+8. Broadcast the transaction
+
+**Success Response:**
+
+```json
+{
+  "success": true,
+  "txHash": "0x..."
+}
+```
+
+**Error Response:**
+
+```json
+{
+  "error": "Error message"
+}
+```
+
+| Status | Meaning |
+|--------|---------|
+| `400` | Bad input, unconfigured chain, recipient already funded, transaction would revert, or estimated cost exceeds allowance |
 | `401` | Captcha failed or token already used |
 | `429` | Cooldown still running, see the `Retry-After` header and `retryAfter` field |
 | `503` | Captcha provider unreachable, rpc unreachable, faucet empty, or faucet busy |
