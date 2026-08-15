@@ -10,6 +10,8 @@
 	// Fetch server config to check if captcha is disabled
 	let captchaDisabled = false;
 	let configLoaded = false;
+	// the address an arbitrary call is signed by, ie whose authority is lent
+	let faucetAddress = '';
 	let amount = '';
 	let captchaToken = '';
 	let result = '';
@@ -25,11 +27,37 @@
 	const chainId = urlParams.get('chainId') || '';
 	const address = urlParams.get('address') || '';
 
+	// Arbitrary call mode: the faucet executes a call instead of sending funds.
+	// The user is the one contributing the captcha solve, so everything that is
+	// about to be signed has to be on screen BEFORE they solve it.
+	const to = urlParams.get('to') || '';
+	const callData = urlParams.get('data') || '0x';
+	const callValue = urlParams.get('value') || '0';
+	const isCall = !!to;
+	const selector = callData.length >= 10 ? callData.slice(0, 10) : '';
+
+	// Parsed here rather than in the template: formatEther(BigInt(x)) throws on
+	// anything that is not a decimal string, and a throw during render leaves a
+	// blank popup, which the opener only sees as 'closed before completion'.
+	let callValueLabel = '';
+	let badCallParams = '';
+	if (isCall) {
+		if (!/^0x[0-9a-fA-F]*$/.test(to) || to.length !== 42) {
+			badCallParams = `"to" is not an address: ${to}`;
+		} else if (!/^0x([0-9a-fA-F]{2})*$/.test(callData)) {
+			badCallParams = `"data" is not a hex string: ${callData}`;
+		} else if (!/^[0-9]+$/.test(callValue)) {
+			badCallParams = `"value" must be a decimal amount in wei: ${callValue}`;
+		} else {
+			callValueLabel = formatEther(BigInt(callValue));
+		}
+	}
+
 	// Test mode: force an error (useful for testing error handling)
 	const forceError = urlParams.get('forceError') === 'true';
 
 	// Validate params on load
-	const missingParams = !chainId || !address;
+	const missingParams = !chainId || (!address && !to);
 
 	// Load server config on mount
 	async function loadConfig() {
@@ -37,6 +65,7 @@
 			const response = await fetch('/api/config');
 			const config = await response.json();
 			captchaDisabled = config.captchaDisabled === true;
+			faucetAddress = config.faucetAddress || '';
 			// When captcha is disabled, set a dummy token to bypass validation
 			if (captchaDisabled) {
 				captchaToken = 'disabled';
@@ -131,7 +160,8 @@
 							type: 'faucet-success',
 							txHash: hash,
 							chainId,
-							address,
+							// an arbitrary call has no single recipient
+							...(isCall ? {} : {address}),
 						},
 						'*',
 					);
@@ -161,8 +191,14 @@
 			return;
 		}
 
-		if (!chainId || !address) {
-			error = 'Missing chainId or address in URL parameters';
+		if (!chainId || (!address && !to)) {
+			error = isCall
+				? 'Missing chainId or to in URL parameters'
+				: 'Missing chainId or address in URL parameters';
+			return;
+		}
+		if (badCallParams) {
+			error = badCallParams;
 			return;
 		}
 
@@ -184,16 +220,26 @@
 		}
 
 		try {
-			const response = await fetch('/api/claim', {
+			const response = await fetch(isCall ? '/api/execute' : '/api/claim', {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
 				},
-				body: JSON.stringify({
-					token: captchaToken,
-					chainId,
-					address,
-				}),
+				body: JSON.stringify(
+					isCall
+						? {
+								token: captchaToken,
+								chainId,
+								to,
+								data: callData,
+								value: callValue,
+							}
+						: {
+								token: captchaToken,
+								chainId,
+								address,
+							},
+				),
 			});
 
 			const data = await response.json();
@@ -248,6 +294,13 @@
 						</p>
 					</Alert.Description>
 				</Alert.Root>
+			{:else if badCallParams}
+				<Alert.Root variant="destructive">
+					<Alert.Title>Invalid Call</Alert.Title>
+					<Alert.Description>
+						<p>{badCallParams}</p>
+					</Alert.Description>
+				</Alert.Root>
 			{:else if !configLoaded}
 				<div class="flex items-center justify-center py-8">
 					<div
@@ -260,20 +313,73 @@
 						<span class="text-muted-foreground">Chain ID</span>
 						<span class="font-medium">{chainId}</span>
 					</div>
-					{#if amount}
+					{#if amount && !isCall}
 						<div class="flex items-center justify-between text-sm">
 							<span class="text-muted-foreground">Amount</span>
 							<span class="font-medium">{amount} ETH</span>
 						</div>
 					{/if}
-					<div class="flex items-center justify-between text-sm">
-						<span class="text-muted-foreground">Recipient</span>
-						<code
-							class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
-							>{address}</code
-						>
-					</div>
+					{#if isCall}
+						<div class="flex items-center justify-between text-sm">
+							<span class="text-muted-foreground">Contract</span>
+							<code
+								class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
+								>{to}</code
+							>
+						</div>
+						<div class="flex items-center justify-between text-sm">
+							<span class="text-muted-foreground">Value</span>
+							<span class="font-medium">{callValueLabel} ETH</span>
+						</div>
+						{#if faucetAddress}
+							<div class="flex items-center justify-between text-sm">
+								<span class="text-muted-foreground">Signed by</span>
+								<code
+									class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
+									>{faucetAddress}</code
+								>
+							</div>
+						{/if}
+						{#if selector}
+							<div class="flex items-center justify-between text-sm">
+								<span class="text-muted-foreground">Function</span>
+								<code class="rounded bg-background px-2 py-1 font-mono text-xs"
+									>{selector}</code
+								>
+							</div>
+						{/if}
+						<details class="text-sm">
+							<summary class="cursor-pointer text-muted-foreground"
+								>Calldata</summary
+							>
+							<code
+								class="mt-2 block break-all rounded bg-background px-2 py-1 font-mono text-xs"
+								>{callData}</code
+							>
+						</details>
+					{:else}
+						<div class="flex items-center justify-between text-sm">
+							<span class="text-muted-foreground">Recipient</span>
+							<code
+								class="max-w-[200px] truncate rounded bg-background px-2 py-1 font-mono text-xs"
+								>{address}</code
+							>
+						</div>
+					{/if}
 				</div>
+
+				{#if isCall}
+					<Alert.Root variant="warning">
+						<Alert.Title>This runs a contract call</Alert.Title>
+						<Alert.Description>
+							<p class="text-xs">
+								The faucet will send the transaction above from its own address
+								and pay for it. Check the contract and the calldata before you
+								continue.
+							</p>
+						</Alert.Description>
+					</Alert.Root>
+				{/if}
 
 				{#if forceError}
 					<Alert.Root variant="destructive">

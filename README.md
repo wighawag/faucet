@@ -119,12 +119,17 @@ DISABLE_CAPTCHA=true
 | `PROSOPO_SITE_PRIVATE_KEY` | yes (unless captcha disabled) | | Prosopo secret key |
 | `CHAIN_<CHAIN_ID>` | yes, at least one | | `<amount_in_wei>:<rpc_endpoint>` |
 | `DB` (node only) | no | `:memory:` | libsql url or file path. In memory means rate limits reset on restart |
-| `DISABLE_CAPTCHA` | no | `false` | `true` skips captcha entirely. Localhost only |
+| `DISABLE_CAPTCHA` | no | `false` | `true` skips captcha entirely. Meant for localhost, but nothing enforces that: the server warns and serves anyway |
 | `CAPTCHA_FAIL_OPEN` | no | `false` | `true` keeps dispensing when Prosopo is unreachable |
 | `CORS_ORIGINS` | no | `https://jolly-roger.eth.limo` | Comma separated origins allowed to call the api cross-origin, or `*` |
 | `CLAIM_COOLDOWN_SECONDS` | no | `86400` | Cooldown between two claims for the same address on the same chain |
 | `IP_COOLDOWN_SECONDS` | no | same as above | Cooldown for the same ip |
 | `MAX_RECIPIENT_BALANCE` | no | 10x the chain amount | Refuse addresses already holding this much (wei). `0` disables |
+| `ENABLE_ARBITRARY_CALLS` | no | `off` | `off`, `allowlist` or `unrestricted`. See [Arbitrary calls](#arbitrary-calls) |
+| `CALL_ALLOWLIST_<CHAIN_ID>` | in `allowlist` mode | | `<contract>:<selector>,<selector>;<contract>:...` |
+| `MAX_CALL_TOTAL_SPEND_<CHAIN_ID>` | no | amount + 21000 * gas price | Ceiling in wei on `value + gas` for one call |
+| `MAX_CALL_VALUE_<CHAIN_ID>` | no | the chain amount | Ceiling in wei on the value attached to a call |
+| `MAX_CALL_GAS` | no | `2000000` | Absolute gas limit for one call |
 
 #### Chain Configuration
 
@@ -148,6 +153,39 @@ CHAIN_421614=10000000000000000:https://sepolia-rollup.arbitrum.io/rpc
 ```
 
 The rpc endpoint is treated as a **secret**: it is never returned to clients, so it is safe to embed a provider api key in it. Set it with `pnpm exec wrangler secret put` rather than as a plain var.
+
+#### Arbitrary calls
+
+Off by default. When enabled, the faucet can execute a **call you choose** and pay for it, instead of only sending funds. The use case is emulating a credit card purchase provider, which executes a call on the buyer's behalf against an allow-list.
+
+```bash
+# a flag rather than an env var, so it cannot follow you into a deployment
+npx faucet-server --port 3000 --no-captcha --arbitrary-calls unrestricted
+```
+
+That combination binds `127.0.0.1` instead of every interface, because an unrestricted executor with no captcha has nothing in front of it and must not be reachable from the network. Pass `--host 0.0.0.0` if you really mean to expose it.
+
+```bash
+# on Cloudflare Workers, which has no command line
+ENABLE_ARBITRARY_CALLS=allowlist
+CALL_ALLOWLIST_11155111=0xYourContract:0x1249c58b
+```
+
+**Read this before enabling it.** Every call executes with `msg.sender` equal to the faucet address, so whoever passes the captcha borrows that address's authority. Not just its ERC20 balance: also every approval it granted, every role it holds, every contract it owns, and anything it is granted *in the future*. Use a key that does nothing else, ever.
+
+| Mode | Meaning |
+|------|---------|
+| `off` | Default. `/api/execute` answers `404` and nothing else changes |
+| `allowlist` | Only `(contract, selector)` pairs from `CALL_ALLOWLIST_<CHAIN_ID>` are executed |
+| `unrestricted` | Any contract, any calldata. The faucet key's whole authority is on offer |
+
+The allow-list is `(contract, selector)` pairs on purpose. Allow-listing a whole contract would make `transfer` reachable on a token, so a bare contract with no selector is refused at startup. For the same reason **the faucet address should hold no ERC20 in either mode**: dispense tokens by allow-listing a `mint` selector on a contract you control, not by letting the faucet hold a balance.
+
+Spending is bounded per call by `MAX_CALL_TOTAL_SPEND_<CHAIN_ID>`, which defaults to what the equivalent claim would have cost, `amount + 21000 * gas price`. So turning this on does not change the faucet's worst case spend per request. Since value and gas share that budget, the value a call can carry is `amount - (gas beyond 21000) * gas price`: a plain transfer is unaffected by congestion, while a 200k gas call gets less room as gas gets expensive, and is refused outright when it no longer fits. Raise `MAX_CALL_TOTAL_SPEND_<CHAIN_ID>` if your calls need both value and a lot of gas.
+
+Rate limiting is weaker here than on `/api/claim`. The `to` of a call is a shared contract, so it cannot be a cooldown key, which leaves **only the ip** (a self-declared beneficiary was considered and rejected: nothing binds it to the call, so it enforces nothing). A request whose client ip cannot be determined is refused with `503`, so this feature needs a proxy that forwards the ip. With `--no-captcha` the ip cooldown is skipped entirely, since every local account shares one ip.
+
+The full design, including the threat model and what was rejected, is in [`docs/specs/arbitrary-calls.md`](docs/specs/arbitrary-calls.md).
 
 #### Abuse protection
 
@@ -367,6 +405,12 @@ https://your-faucet.example.com?chainId=11155111&address=0x...
 {"captchaDisabled": false}
 ```
 
+`arbitraryCalls` and `faucetAddress` are added only when arbitrary calls are enabled, so a faucet that leaves the feature off answers exactly what it always did. `faucetAddress` is the address a call is signed by, which the popup shows: it is public, being the sender of every dispensed transaction.
+
+```json
+{"captchaDisabled": false, "arbitraryCalls": "allowlist", "faucetAddress": "0x..."}
+```
+
 ### GET `/api/chain/:chainId`
 
 Amount dispensed on that chain, in wei. `404` when the chain is not configured. The rpc endpoint is deliberately not exposed.
@@ -384,6 +428,32 @@ Follows a dispensed transaction server side.
 {"status": "success", "blockNumber": "5123456"}
 {"status": "failed", "blockNumber": "5123456"}
 ```
+
+### POST `/api/execute`
+
+Only when arbitrary calls are enabled, otherwise `404`. Executes a call and pays for it.
+
+**Request Body:**
+
+```json
+{
+  "token": "prosopo_captcha_token",
+  "chainId": "11155111",
+  "to": "0x...",
+  "data": "0x1249c58b",
+  "value": "0"
+}
+```
+
+`data` defaults to `0x` and `value` is a decimal wei string defaulting to `0`. Success and errors have the same shape as `/api/claim`, so the transaction is followed through `/api/tx/:chainId/:txHash` in the same way.
+
+| Status | Meaning |
+|--------|---------|
+| `404` | Arbitrary calls are not enabled on this faucet |
+| `400` | Bad input, unconfigured chain, contract or selector not allow-listed, value over the ceiling, call reverts, or the call does not fit the budget |
+| `401` | Captcha failed or token already used |
+| `429` | ip cooldown still running |
+| `503` | Captcha provider unreachable, client ip unknown, rpc unreachable, faucet empty, or faucet busy |
 
 ### POST `/api/claim`
 

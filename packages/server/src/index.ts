@@ -13,6 +13,27 @@ export {RemoteSQLStorage};
 export {verifyProsopoCaptcha} from './captcha.js';
 export type {CaptchaVerification} from './captcha.js';
 export {DEFAULT_CORS_ORIGINS, DEFAULT_CLAIM_COOLDOWN_SECONDS} from './env.js';
+export {
+	getArbitraryCallsMode,
+	getCallAllowlist,
+	getCallLimits,
+	isCallAllowed,
+	parseCallRequest,
+	planGas,
+	selectorOf,
+	DEFAULT_MAX_CALL_GAS,
+	GAS_BUFFER_PERCENT,
+	SIMPLE_TRANSFER_GAS,
+} from './calls.js';
+export type {
+	ArbitraryCallsMode,
+	CallLimits,
+	ConfigIssues,
+	GasPlan,
+} from './calls.js';
+export {checkConfig} from './config.js';
+export {parseChainId} from './chains.js';
+export type {ChainConfig} from './chains.js';
 
 /**
  * Creates the tables the faucet needs. Idempotent, safe to call on every boot.
@@ -72,8 +93,10 @@ export function createServer<CustomEnv extends Env>(
 							code: 'code' in err ? err.code : 5000,
 							status: 'status' in err ? err.status : undefined,
 							message: err.message,
-							cause: env.DEV ? err.cause : undefined,
-							stack: env.DEV ? err.stack : undefined,
+							// an explicit 'true', so that DEV=false does not read as
+							// truthy and leak stack traces
+							cause: env.DEV === 'true' ? err.cause : undefined,
+							stack: env.DEV === 'true' ? err.stack : undefined,
 						},
 					],
 				},

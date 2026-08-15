@@ -28,7 +28,7 @@
   "scripts": {
     "prepare": "set-defaults .",
     "deploy:production": "wrangler -e production deploy --minify",
-    "dev": "pnpm init-db:local && wrangler dev -e production --port 34005",
+    "dev": "pnpm init-db:local && wrangler dev -e production --port 34005 --var DEV:true",
     "create-db": "wrangler d1 create faucet-db",
     "init-db:local": "ldenv wrangler -e production d1 execute faucet-db --local -y --file=node_modules/faucet-server-app/src/schema/sql/db.sql ~~",
     "init-db:remote": "ldenv wrangler -e production d1 execute faucet-db --remote -y --file=node_modules/faucet-server-app/src/schema/sql/db.sql ~~",

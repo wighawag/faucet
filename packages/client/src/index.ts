@@ -15,6 +15,29 @@ export interface ClaimFundParams {
   address: string;
 }
 
+export interface ExecuteCallParams {
+  /**
+   * Base URL of the faucet (e.g., 'https://faucet.example.com')
+   */
+  faucetUrl: string;
+  /**
+   * Chain ID to execute the call on
+   */
+  chainId: string | number;
+  /**
+   * Contract the faucet should call
+   */
+  to: string;
+  /**
+   * Calldata, defaults to '0x' (a plain transfer)
+   */
+  data?: string;
+  /**
+   * Value to attach, as a decimal wei string. Defaults to '0'.
+   */
+  value?: string | bigint;
+}
+
 export interface ClaimFundOptions {
   /**
    * Popup window width (default: 500)
@@ -40,7 +63,10 @@ export interface FaucetSuccessMessage {
   type: "faucet-success";
   txHash: Hex;
   chainId: string;
-  address: string;
+  /**
+   * Absent for an arbitrary call, which has no single recipient.
+   */
+  address?: string;
 }
 
 export interface FaucetErrorMessage {
@@ -93,12 +119,54 @@ export function claimFund(
   options: ClaimFundOptions = {},
 ): Promise<Hex> {
   const { faucetUrl, chainId, address } = params;
-  const { width = 500, height = 600, timeout, forceError } = options;
 
-  // Build the URL with query parameters
   const url = new URL(faucetUrl);
   url.searchParams.set("chainId", String(chainId));
   url.searchParams.set("address", address);
+
+  return openFaucetPopup(url, options);
+}
+
+/**
+ * Asks the faucet to execute a call and pay for it, then waits for it to be
+ * broadcast. Only works against a faucet that enabled arbitrary calls.
+ *
+ * The popup shows the user what is about to be signed before they solve the
+ * captcha, so a site cannot spend someone's captcha solve on a call they never
+ * saw.
+ *
+ * @example
+ * ```typescript
+ * const txHash = await executeCall({
+ *   faucetUrl: 'https://faucet.example.com',
+ *   chainId: 11155111,
+ *   to: '0x...',
+ *   data: '0xa0712d68...',
+ * });
+ * ```
+ */
+export function executeCall(
+  params: ExecuteCallParams,
+  options: ClaimFundOptions = {},
+): Promise<Hex> {
+  const { faucetUrl, chainId, to, data, value } = params;
+
+  const url = new URL(faucetUrl);
+  url.searchParams.set("chainId", String(chainId));
+  url.searchParams.set("to", to);
+  if (data !== undefined) {
+    url.searchParams.set("data", data);
+  }
+  if (value !== undefined) {
+    url.searchParams.set("value", String(value));
+  }
+
+  return openFaucetPopup(url, options);
+}
+
+function openFaucetPopup(url: URL, options: ClaimFundOptions): Promise<Hex> {
+  const { width = 500, height = 600, timeout, forceError } = options;
+
   if (forceError) {
     url.searchParams.set("forceError", "true");
   }

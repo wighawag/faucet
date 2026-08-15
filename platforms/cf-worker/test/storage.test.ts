@@ -85,6 +85,72 @@ describe('storage', () => {
 		);
 	});
 
+	it('skips the address bucket when the address is unknown', async () => {
+		// /api/execute reserves with an empty address, because its `to` is a
+		// shared contract and would lock out every other caller. Without the
+		// `address <> ''` guard all such rows collide with each other instead.
+		const storage = getStorage();
+		const now = 10_000;
+		const params = {
+			chainId: '11155111',
+			address: '',
+			ip: '1.2.3.4',
+			amount: '1',
+			now,
+			addressCutoff: now,
+			ipCutoff: now - 3600,
+		};
+		expect(await storage.reserveClaim(params)).not.toBe(null);
+
+		// the ip bucket still applies
+		expect(await storage.reserveClaim(params)).toBe(null);
+
+		// but another ip is free, rather than colliding on the empty address
+		expect(await storage.reserveClaim({...params, ip: '5.6.7.8'})).not.toBe(
+			null,
+		);
+
+		// and a normal claim is unaffected by those rows
+		expect(
+			await storage.reserveClaim({
+				...params,
+				address,
+				ip: '9.9.9.9',
+				addressCutoff: now - 3600,
+			}),
+		).not.toBe(null);
+	});
+
+	it('calls an empty address hit an ip hit, not an address hit', async () => {
+		const storage = getStorage();
+		const now = 10_000;
+		const cooldown = 3600;
+		await storage.reserveClaim({
+			chainId: '11155111',
+			address: '',
+			ip: '1.2.3.4',
+			amount: '1',
+			now,
+			addressCutoff: now,
+			ipCutoff: now - cooldown,
+		});
+
+		const hit = await storage.getRateLimitHit({
+			chainId: '11155111',
+			address: '',
+			ip: '1.2.3.4',
+			now: now + 600,
+			addressCutoff: now + 600,
+			ipCutoff: now + 600 - cooldown,
+			addressCooldown: 99999,
+			ipCooldown: cooldown,
+		});
+		// both are '', so a naive equality check would report 'address' here and
+		// then quote the wrong cooldown back to the caller
+		expect(hit.reason).toBe('ip');
+		expect(hit.retryAfter).toBe(cooldown - 600);
+	});
+
 	it('reports which bucket was hit and when to retry', async () => {
 		const storage = getStorage();
 		const now = 10_000;

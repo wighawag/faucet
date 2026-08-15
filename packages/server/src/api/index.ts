@@ -4,26 +4,94 @@ import {setup} from '../setup.js';
 import {
 	CHAIN_LOCK_TIMEOUT_SECONDS,
 	CLAIM_RETENTION_SECONDS,
-	DEFAULT_CLAIM_COOLDOWN_SECONDS,
 	Env,
 	USED_TOKEN_RETENTION_SECONDS,
-	getNumberEnv,
+	getBigIntEnv,
+	getCooldowns,
 } from '../env.js';
 import {isAddress, type Hex, type Address} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
 import {
 	estimateTransferCost,
+	feePerGas,
 	getChainConfig,
+	getFeeParams,
 	getPublicClient,
 	getWalletClient,
+	parseChainId,
 } from '../chains.js';
 import {hashToken, verifyProsopoCaptcha} from '../captcha.js';
+import {
+	getArbitraryCallsMode,
+	getCallAllowlist,
+	getCallLimits,
+	isCallAllowed,
+	parseCallRequest,
+	planGas,
+} from '../calls.js';
 
 type ClaimRequest = {
 	token: string;
 	chainId: string;
 	address: string;
 };
+
+type ExecuteRequest = {
+	token: string;
+	chainId: string;
+	to: string;
+	data?: string;
+	value?: string;
+};
+
+// A refusal, kept as data so shared checks can be reused across endpoints
+// without fighting hono's response typing.
+type Refusal = {error: string; status: 401 | 500 | 503};
+
+/**
+ * Burns the captcha token so it cannot be replayed, then verifies it with the
+ * provider. Shared by /claim and /execute. Returns null when the caller may
+ * proceed. A disabled captcha skips both.
+ */
+async function checkCaptcha(params: {
+	env: Env;
+	storage: {burnToken: (hash: string, now: number) => Promise<boolean>};
+	token: string;
+	ip: string;
+	now: number;
+}): Promise<Refusal | null> {
+	const {env, storage, token, ip, now} = params;
+	if (env.DISABLE_CAPTCHA === 'true') {
+		return null;
+	}
+
+	const tokenHash = await hashToken(token);
+	const fresh = await storage.burnToken(tokenHash, now);
+	if (!fresh) {
+		return {error: 'Captcha token already used', status: 401};
+	}
+
+	const verification = await verifyProsopoCaptcha(
+		token,
+		env.PROSOPO_SITE_PRIVATE_KEY!,
+		{
+			failOpen: env.CAPTCHA_FAIL_OPEN === 'true',
+			ip: ip || undefined,
+		},
+	);
+	if (!verification.ok) {
+		if (verification.reason === 'unavailable') {
+			console.error(`captcha unavailable: ${verification.details}`);
+			return {
+				error:
+					'Captcha verification is temporarily unavailable, please try again later',
+				status: 503,
+			};
+		}
+		return {error: 'Captcha verification failed', status: 401};
+	}
+	return null;
+}
 
 const TX_HASH_REGEX = /^0x[0-9a-fA-F]{64}$/;
 
@@ -99,14 +167,40 @@ export function getAPI<CustomEnv extends Env>(
 			const config = c.get('config');
 			const env = config.env;
 			const captchaDisabled = env.DISABLE_CAPTCHA === 'true';
-			return c.json({captchaDisabled});
+			const modeLookup = getArbitraryCallsMode(env);
+			if (modeLookup.status === 'invalid') {
+				// same answer as /execute gives, rather than quietly reporting 'off'
+				// for a mode the operator clearly meant to set
+				console.error(
+					`invalid ENABLE_ARBITRARY_CALLS: "${env.ENABLE_ARBITRARY_CALLS}"`,
+				);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const mode = modeLookup.mode;
+			// only advertised when enabled, so a faucet that never turns this on
+			// answers exactly what it always did
+			if (mode === 'off') {
+				return c.json({captchaDisabled});
+			}
+			// the address a call is signed by is what the user is really lending,
+			// so the popup can show it. It is public: every dispensed transaction
+			// carries it as the sender.
+			let faucetAddress: string | undefined;
+			try {
+				faucetAddress = privateKeyToAccount(
+					env.FAUCET_PRIVATE_KEY as Hex,
+				).address;
+			} catch (err) {
+				// a missing or malformed key is reported by the claim path instead
+			}
+			return c.json({captchaDisabled, arbitraryCalls: mode, faucetAddress});
 		})
 		.get('/chain/:chainId', async (c) => {
 			const config = c.get('config');
 			const env = config.env;
 
-			const chainIdNum = parseInt(c.req.param('chainId'), 10);
-			if (isNaN(chainIdNum) || chainIdNum <= 0) {
+			const chainIdNum = parseChainId(c.req.param('chainId'));
+			if (chainIdNum === null) {
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
@@ -135,8 +229,8 @@ export function getAPI<CustomEnv extends Env>(
 			const config = c.get('config');
 			const env = config.env;
 
-			const chainIdNum = parseInt(c.req.param('chainId'), 10);
-			if (isNaN(chainIdNum) || chainIdNum <= 0) {
+			const chainIdNum = parseChainId(c.req.param('chainId'));
+			if (chainIdNum === null) {
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
@@ -203,8 +297,8 @@ export function getAPI<CustomEnv extends Env>(
 				return c.json({error: 'Invalid Ethereum address'}, 400);
 			}
 
-			const chainIdNum = parseInt(chainId, 10);
-			if (isNaN(chainIdNum) || chainIdNum <= 0) {
+			const chainIdNum = parseChainId(chainId);
+			if (chainIdNum === null) {
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
@@ -223,6 +317,30 @@ export function getAPI<CustomEnv extends Env>(
 			}
 			const chainConfig = lookup.config;
 
+			// ---------------------------------------------------------------
+			// 0. the limits this faucet runs under. Parsed up front, before any
+			//    network work: a typo in one of them is a refusal, never a
+			//    quietly weaker limit.
+			// ---------------------------------------------------------------
+			const maxRecipientBalanceEnv = getBigIntEnv(env.MAX_RECIPIENT_BALANCE);
+			if (maxRecipientBalanceEnv.status === 'invalid') {
+				console.error(
+					`MAX_RECIPIENT_BALANCE is not a wei amount: "${env.MAX_RECIPIENT_BALANCE}"`,
+				);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const maxRecipientBalance =
+				maxRecipientBalanceEnv.status === 'ok'
+					? maxRecipientBalanceEnv.value
+					: chainConfig.amount * 10n;
+
+			const cooldowns = getCooldowns(env);
+			if (cooldowns.status === 'invalid') {
+				console.error(cooldowns.details);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const {addressCooldown, ipCooldown} = cooldowns;
+
 			const now = Math.floor(Date.now() / 1000);
 			const ip = getClientIp(c);
 			const normalizedAddress = address.toLowerCase();
@@ -231,30 +349,9 @@ export function getAPI<CustomEnv extends Env>(
 			// ---------------------------------------------------------------
 			// 1. captcha: single use token, then provider verification
 			// ---------------------------------------------------------------
-			if (!captchaDisabled) {
-				const tokenHash = await hashToken(token);
-				const fresh = await storage.burnToken(tokenHash, now);
-				if (!fresh) {
-					return c.json({error: 'Captcha token already used'}, 401);
-				}
-
-				const verification = await verifyProsopoCaptcha(token, secret!, {
-					failOpen: env.CAPTCHA_FAIL_OPEN === 'true',
-					ip: ip || undefined,
-				});
-				if (!verification.ok) {
-					if (verification.reason === 'unavailable') {
-						console.error(`captcha unavailable: ${verification.details}`);
-						return c.json(
-							{
-								error:
-									'Captcha verification is temporarily unavailable, please try again later',
-							},
-							503,
-						);
-					}
-					return c.json({error: 'Captcha verification failed'}, 401);
-				}
+			const refusal = await checkCaptcha({env, storage, token, ip, now});
+			if (refusal) {
+				return c.json({error: refusal.error}, refusal.status);
 			}
 
 			const publicClient = getPublicClient(chainConfig);
@@ -262,11 +359,6 @@ export function getAPI<CustomEnv extends Env>(
 			// ---------------------------------------------------------------
 			// 2. do not top up an address that already holds enough
 			// ---------------------------------------------------------------
-			const maxRecipientBalance =
-				env.MAX_RECIPIENT_BALANCE === undefined ||
-				env.MAX_RECIPIENT_BALANCE === ''
-					? chainConfig.amount * 10n
-					: BigInt(env.MAX_RECIPIENT_BALANCE);
 			if (maxRecipientBalance > 0n) {
 				try {
 					const recipientBalance = await publicClient.getBalance({
@@ -290,12 +382,6 @@ export function getAPI<CustomEnv extends Env>(
 			// ---------------------------------------------------------------
 			// 3. rate limit: atomically reserve a slot for this address / ip
 			// ---------------------------------------------------------------
-			const addressCooldown = getNumberEnv(
-				env.CLAIM_COOLDOWN_SECONDS,
-				DEFAULT_CLAIM_COOLDOWN_SECONDS,
-			);
-			const ipCooldown = getNumberEnv(env.IP_COOLDOWN_SECONDS, addressCooldown);
-
 			const claimId = await storage.reserveClaim({
 				chainId: chainIdKey,
 				address: normalizedAddress,
@@ -401,6 +487,346 @@ export function getAPI<CustomEnv extends Env>(
 
 				await storage.releaseChainLock(chainIdKey, nonceUsed);
 				await storage.recordClaimTx(claimId, txHash);
+
+				background(
+					c,
+					storage.cleanup(
+						now - USED_TOKEN_RETENTION_SECONDS,
+						now - CLAIM_RETENTION_SECONDS,
+					),
+				);
+
+				return c.json({success: true, txHash});
+			} catch (err) {
+				console.error('Transaction error:', err);
+				await storage.releaseChainLock(chainIdKey, nonceUsed).catch((e) => {
+					console.error('could not release chain lock', e);
+				});
+				const errorMessage =
+					err instanceof Error ? err.message : 'Transaction failed';
+				return abort(errorMessage, 500);
+			}
+		})
+		/**
+		 * Executes a caller chosen call, paid for by the faucet.
+		 *
+		 * Off unless ENABLE_ARBITRARY_CALLS says otherwise, because this lends the
+		 * faucet key's authority to whoever passes the captcha. See
+		 * docs/specs/arbitrary-calls.md for the threat model.
+		 */
+		.post('/execute', async (c) => {
+			const config = c.get('config');
+			const {env, storage} = config;
+
+			const modeLookup = getArbitraryCallsMode(env);
+			if (modeLookup.status === 'invalid') {
+				console.error(
+					`invalid ENABLE_ARBITRARY_CALLS: "${env.ENABLE_ARBITRARY_CALLS}"`,
+				);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const mode = modeLookup.mode;
+			if (mode === 'off') {
+				return c.json(
+					{error: 'Arbitrary calls are not enabled on this faucet'},
+					404,
+				);
+			}
+
+			const captchaDisabled = env.DISABLE_CAPTCHA === 'true';
+			const secret = env.PROSOPO_SITE_PRIVATE_KEY;
+			if (!captchaDisabled && !secret) {
+				return c.json({error: 'PROSOPO_SITE_PRIVATE_KEY not configured'}, 500);
+			}
+
+			const faucetPrivateKey = env.FAUCET_PRIVATE_KEY;
+			if (!faucetPrivateKey) {
+				return c.json({error: 'FAUCET_PRIVATE_KEY not configured'}, 500);
+			}
+
+			let body: ExecuteRequest;
+			try {
+				body = await c.req.json<ExecuteRequest>();
+			} catch (err) {
+				return c.json({error: 'Invalid JSON body'}, 400);
+			}
+			const {token, chainId} = body;
+
+			if (!token && !captchaDisabled) {
+				return c.json({error: 'Missing token'}, 400);
+			}
+			if (!chainId) {
+				return c.json({error: 'Missing chainId'}, 400);
+			}
+			const chainIdNum = parseChainId(chainId);
+			if (chainIdNum === null) {
+				return c.json({error: 'Invalid chainId'}, 400);
+			}
+
+			const parsed = parseCallRequest(body);
+			if (parsed.status === 'invalid') {
+				return c.json({error: parsed.error}, 400);
+			}
+			const {to, data, value} = parsed.call;
+
+			const lookup = getChainConfig(env, chainIdNum);
+			if (lookup.status === 'not-configured') {
+				return c.json(
+					{error: `Faucet not configured for chain ${chainIdNum}`},
+					400,
+				);
+			}
+			if (lookup.status === 'invalid') {
+				console.error(
+					`invalid config for chain ${chainIdNum}: ${lookup.details}`,
+				);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const chainConfig = lookup.config;
+
+			// parsed before any network work, so a typo in a limit is a refusal
+			const cooldowns = getCooldowns(env);
+			if (cooldowns.status === 'invalid') {
+				console.error(cooldowns.details);
+				return c.json({error: 'Faucet misconfigured'}, 500);
+			}
+			const {addressCooldown, ipCooldown} = cooldowns;
+
+			// ---------------------------------------------------------------
+			// 1. is this call permitted at all
+			// ---------------------------------------------------------------
+			if (mode === 'allowlist') {
+				const allowlistLookup = getCallAllowlist(env, chainIdNum);
+				if (allowlistLookup.status !== 'ok') {
+					console.error(
+						`CALL_ALLOWLIST_${chainIdNum} is ${
+							allowlistLookup.status === 'invalid'
+								? `invalid: ${allowlistLookup.details}`
+								: 'not set, every call on this chain is refused'
+						}`,
+					);
+					return c.json({error: 'Faucet misconfigured'}, 500);
+				}
+				if (!isCallAllowed(allowlistLookup.allowlist, to, data)) {
+					return c.json(
+						{
+							error:
+								'This faucet does not allow that contract and function combination',
+						},
+						400,
+					);
+				}
+			}
+
+			const now = Math.floor(Date.now() / 1000);
+			const ip = getClientIp(c);
+			const chainIdKey = String(chainIdNum);
+
+			// `to` is a shared contract, so it cannot be a rate limiting key: the ip
+			// is the only one this endpoint has. Without it there is no limit at
+			// all, so an unknown ip is refused rather than served.
+			if (!captchaDisabled && ip === '') {
+				console.error(
+					'refusing /execute: no client ip, so no rate limit would apply. Put the server behind a proxy that sets X-Forwarded-For.',
+				);
+				return c.json(
+					{
+						error:
+							'This faucet cannot determine your ip, and refuses to execute calls it cannot rate limit',
+					},
+					503,
+				);
+			}
+
+			// ---------------------------------------------------------------
+			// 2. captcha: single use token, then provider verification
+			// ---------------------------------------------------------------
+			const refusal = await checkCaptcha({env, storage, token, ip, now});
+			if (refusal) {
+				return c.json({error: refusal.error}, refusal.status);
+			}
+
+			// ---------------------------------------------------------------
+			// 3. rate limit, on the ip alone. A disabled captcha means localhost,
+			//    where every account shares one ip, so the bucket is skipped.
+			// ---------------------------------------------------------------
+			let claimId: number | null = null;
+			if (!captchaDisabled) {
+				// an empty address disables the address bucket, see RemoteSQLStorage
+				claimId = await storage.reserveClaim({
+					chainId: chainIdKey,
+					address: '',
+					ip,
+					amount: value.toString(),
+					now,
+					addressCutoff: now,
+					ipCutoff: now - ipCooldown,
+				});
+				if (claimId === null) {
+					const hit = await storage.getRateLimitHit({
+						chainId: chainIdKey,
+						address: '',
+						ip,
+						now,
+						addressCutoff: now,
+						ipCutoff: now - ipCooldown,
+						addressCooldown,
+						ipCooldown,
+					});
+					return c.json(
+						{
+							error: `You already used this faucet recently, try again in ${formatDuration(
+								hit.retryAfter,
+							)}`,
+							retryAfter: hit.retryAfter,
+						},
+						429,
+						{'Retry-After': String(hit.retryAfter)},
+					);
+				}
+			}
+
+			// From here on, any failure must give the reservation back.
+			const reservedId = claimId;
+			const abort = async (
+				message: string,
+				status: 400 | 500 | 503,
+			): Promise<Response> => {
+				if (reservedId !== null) {
+					await storage.cancelClaim(reservedId).catch((err) => {
+						console.error('could not cancel claim reservation', err);
+					});
+				}
+				return c.json({error: message}, status);
+			};
+
+			const publicClient = getPublicClient(chainConfig);
+			const account = privateKeyToAccount(faucetPrivateKey as Hex);
+
+			// ---------------------------------------------------------------
+			// 4. budget: turn a wei ceiling into a gas limit
+			// ---------------------------------------------------------------
+			// ONE fee reading feeds the budget, the division and the transaction:
+			// re-reading would let a bare transfer fail on a fee tick.
+			let fees;
+			try {
+				fees = await getFeeParams(publicClient);
+			} catch (err) {
+				console.error('could not read gas price', err);
+				return abort('Could not reach the chain rpc', 503);
+			}
+			const fee = feePerGas(fees);
+
+			const limitsLookup = getCallLimits(env, chainConfig, fee);
+			if (limitsLookup.status === 'invalid') {
+				console.error(`invalid call limits: ${limitsLookup.details}`);
+				return abort('Faucet misconfigured', 500);
+			}
+			const limits = limitsLookup.limits;
+
+			if (value > limits.maxValue) {
+				return abort(
+					`This faucet sends at most ${limits.maxValue} wei with a call, asked for ${value}`,
+					400,
+				);
+			}
+
+			// A revert is free here. Refusing now also avoids broadcasting a call
+			// that would run out of gas, which would burn the whole limit.
+			let estimated: bigint;
+			try {
+				estimated = await publicClient.estimateGas({
+					account,
+					to,
+					data,
+					value,
+				});
+			} catch (err) {
+				const details =
+					err instanceof Error && 'shortMessage' in err
+						? String((err as {shortMessage: unknown}).shortMessage)
+						: err instanceof Error
+							? err.message
+							: 'unknown error';
+				return abort(`This call cannot be executed: ${details}`, 400);
+			}
+
+			const plan = planGas({limits, value, estimated, feePerGas: fee});
+			if (plan.status === 'does-not-fit') {
+				return abort(plan.details, 400);
+			}
+
+			// ---------------------------------------------------------------
+			// 5. can the faucet still pay the worst case?
+			// ---------------------------------------------------------------
+			try {
+				const faucetBalance = await publicClient.getBalance({
+					address: account.address,
+				});
+				if (faucetBalance < plan.ceiling) {
+					console.error(
+						`faucet ${account.address} is out of funds on chain ${chainIdNum}: balance ${faucetBalance}, needs ${plan.ceiling}`,
+					);
+					return abort(
+						'The faucet is temporarily out of funds, please try again later',
+						503,
+					);
+				}
+			} catch (err) {
+				console.error('could not check faucet balance', err);
+				return abort('Could not reach the chain rpc', 503);
+			}
+
+			// ---------------------------------------------------------------
+			// 6. serialise sending so concurrent calls cannot reuse a nonce
+			// ---------------------------------------------------------------
+			const lock = await acquireChainLockWaiting(storage, chainIdKey);
+			if (!lock.acquired) {
+				return abort(
+					'The faucet is busy dispensing other claims, please try again in a few seconds',
+					503,
+				);
+			}
+
+			let nonceUsed: number | null = null;
+			try {
+				const pendingNonce = await publicClient.getTransactionCount({
+					address: account.address,
+					blockTag: 'pending',
+				});
+				const nonce =
+					lock.lastNonce === null
+						? pendingNonce
+						: Math.max(lock.lastNonce + 1, pendingNonce);
+
+				const walletClient = getWalletClient(chainConfig, account);
+				// gas and fee are both explicit: the ceiling is only a real bound
+				// because the server picked both numbers.
+				const txHash =
+					fees.type === 'eip1559'
+						? await walletClient.sendTransaction({
+								to,
+								data,
+								value,
+								nonce,
+								gas: plan.gasLimit,
+								maxFeePerGas: fees.maxFeePerGas,
+								maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+							})
+						: await walletClient.sendTransaction({
+								to,
+								data,
+								value,
+								nonce,
+								gas: plan.gasLimit,
+								gasPrice: fees.gasPrice,
+							});
+				nonceUsed = nonce;
+
+				await storage.releaseChainLock(chainIdKey, nonceUsed);
+				if (reservedId !== null) {
+					await storage.recordClaimTx(reservedId, txHash);
+				}
 
 				background(
 					c,

@@ -32,7 +32,7 @@
   "scripts": {
     "prepare": "set-defaults .env.default",
     "prepublishOnly": "cp ../../README.md ./ && cp ../../LICENSE ./",
-    "dev": "tsx watch src/cli.ts --port 30042 --no-captcha",
+    "dev": "tsx watch src/cli.ts --port 30042 --no-captcha --dev",
     "build": "tsc",
     "build:watch": "as-soon -w src tsc"
   }

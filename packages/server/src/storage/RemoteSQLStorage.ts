@@ -73,7 +73,11 @@ export class RemoteSQLStorage {
 	// Atomically reserves a claim slot: the row is only inserted when no recent
 	// claim exists for that address or that ip. A single INSERT ... SELECT
 	// WHERE NOT EXISTS statement is atomic in SQLite, so two concurrent requests
-	// cannot both reserve. An empty `ip` disables the ip bucket.
+	// cannot both reserve. An empty `ip` disables the ip bucket, and an empty
+	// `address` disables the address bucket (used by /api/execute, whose `to` is
+	// a shared contract and so cannot be a rate limiting key: without the
+	// `address <> ''` guard every such row would collide with every other one
+	// and the first call would lock out every caller for a whole cooldown).
 	async reserveClaim(params: {
 		chainId: string;
 		address: string;
@@ -92,7 +96,7 @@ export class RemoteSQLStorage {
 					SELECT 1 FROM Claims
 					WHERE chain_id = ?
 					AND (
-						(address = ? AND claimed_at > ?)
+						(address <> '' AND address = ? AND claimed_at > ?)
 						OR (ip <> '' AND ip = ? AND claimed_at > ?)
 					)
 				 )
@@ -143,7 +147,7 @@ export class RemoteSQLStorage {
 				`SELECT address, ip, claimed_at FROM Claims
 				 WHERE chain_id = ?
 				 AND (
-					(address = ? AND claimed_at > ?)
+					(address <> '' AND address = ? AND claimed_at > ?)
 					OR (ip <> '' AND ip = ? AND claimed_at > ?)
 				 )
 				 ORDER BY claimed_at DESC LIMIT 1;`,
@@ -156,7 +160,10 @@ export class RemoteSQLStorage {
 			return {reason: 'address', retryAfter: 1};
 		}
 		const row = results[0];
-		const matchedAddress = row.address === address;
+		// `address !== ''` matters: an /api/execute row also has an empty address,
+		// so a plain `row.address === address` would call an ip hit an address hit
+		// and report the wrong cooldown.
+		const matchedAddress = address !== '' && row.address === address;
 		const cooldown = matchedAddress ? addressCooldown : ipCooldown;
 		const retryAfter = Math.max(1, row.claimed_at + cooldown - now);
 		return {reason: matchedAddress ? 'address' : 'ip', retryAfter};

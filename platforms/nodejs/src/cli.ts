@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 import "named-logs-context";
-import { createServer, setupDB, type Env } from "faucet-server-app";
+import {
+  createServer,
+  setupDB,
+  checkConfig,
+  getArbitraryCallsMode,
+  type Env,
+} from "faucet-server-app";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { RemoteLibSQL } from "remote-sql-libsql";
@@ -39,6 +45,18 @@ async function main() {
     .option(
       "--no-captcha",
       "Disable captcha verification (for localhost development)",
+    )
+    .option(
+      "--arbitrary-calls <mode>",
+      "Let callers choose what the faucet signs: 'off' (default), 'allowlist' or 'unrestricted'. A flag rather than an env var so it cannot follow you into a deployment",
+    )
+    .option(
+      "--dev",
+      "Development mode: include the cause and stack of unhandled errors in api responses",
+    )
+    .option(
+      "--host <host>",
+      "Interface to bind. Defaults to every interface, except when captcha is disabled AND arbitrary calls are unrestricted, which binds localhost only",
     );
 
   program.parse(process.argv);
@@ -46,6 +64,9 @@ async function main() {
   type Options = {
     port?: string;
     captcha?: boolean;
+    arbitraryCalls?: string;
+    dev?: boolean;
+    host?: string;
   };
 
   const options: Options = program.opts();
@@ -56,12 +77,37 @@ async function main() {
     process.env.DISABLE_CAPTCHA = "true";
   }
 
+  if (options.arbitraryCalls !== undefined) {
+    process.env.ENABLE_ARBITRARY_CALLS = options.arbitraryCalls;
+  }
+
+  if (options.dev) {
+    process.env.DEV = "true";
+  }
+
   const env = process.env as NodeJSEnv;
 
   if (env.DISABLE_CAPTCHA === "true") {
     console.warn(
       `WARNING: captcha verification is DISABLED, anyone can drain this faucet. Never do this outside localhost.`,
     );
+  }
+
+  // A broken configuration must stop the server rather than be discovered one
+  // failed claim at a time, all the more so for the limits that decide how fast
+  // the faucet can be drained.
+  const issues = checkConfig(env);
+  for (const line of issues.info) {
+    console.log(line);
+  }
+  for (const warning of issues.warnings) {
+    console.warn(`WARNING: ${warning}`);
+  }
+  if (issues.errors.length > 0) {
+    for (const error of issues.errors) {
+      console.error(`ERROR: ${error}`);
+    }
+    process.exit(1);
   }
 
   const db = env.DB || ":memory:";
@@ -103,11 +149,32 @@ async function main() {
     app.get("*", serveStatic({ root: staticDir, path: "/index.html" }));
   }
 
+  // An unrestricted executor with no captcha has nothing in front of it, and
+  // the default bind is every interface, so it would be reachable from the
+  // whole network. Bind localhost instead unless the operator says otherwise.
+  // Only this brand new combination changes, so no existing setup moves.
+  const callsMode = getArbitraryCallsMode(env);
+  const unmetered =
+    env.DISABLE_CAPTCHA === "true" &&
+    callsMode.status === "ok" &&
+    callsMode.mode === "unrestricted";
+  const hostname = options.host ?? (unmetered ? "127.0.0.1" : undefined);
+  if (unmetered && hostname === "127.0.0.1" && options.host === undefined) {
+    console.warn(
+      `WARNING: binding 127.0.0.1 only, because an unrestricted executor with no captcha must not be reachable from the network. Pass --host 0.0.0.0 to override.`,
+    );
+  }
+
   serve({
     fetch: app.fetch,
     port,
+    ...(hostname ? { hostname } : {}),
   });
 
-  console.log(`Server is running on http://localhost:${port}`);
+  console.log(
+    `Server is running on http://${hostname ?? "localhost"}:${port}${
+      hostname ? "" : " (bound to every interface)"
+    }`,
+  );
 }
 main();
