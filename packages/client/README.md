@@ -15,17 +15,17 @@ yarn add faucet-client
 ## Usage
 
 ```typescript
-import { claimFund } from "faucet-client";
+import {claimFund} from 'faucet-client';
 
 try {
-  const txHash = await claimFund({
-    faucetUrl: "https://faucet.example.com",
-    chainId: 11155111,
-    address: "0x...",
-  });
-  console.log("Transaction confirmed:", txHash);
+	const txHash = await claimFund({
+		faucetUrl: 'https://faucet.example.com',
+		chainId: 11155111,
+		address: '0x...',
+	});
+	console.log('Transaction confirmed:', txHash);
 } catch (error) {
-  console.error("Faucet claim failed:", error.message);
+	console.error('Faucet claim failed:', error.message);
 }
 ```
 
@@ -65,16 +65,16 @@ Use the `forceError` option to test error handling without making real transacti
 
 ```typescript
 try {
-  await claimFund(
-    {
-      faucetUrl: "https://faucet.example.com",
-      chainId: 11155111,
-      address: "0x...",
-    },
-    { forceError: true },
-  );
+	await claimFund(
+		{
+			faucetUrl: 'https://faucet.example.com',
+			chainId: 11155111,
+			address: '0x...',
+		},
+		{forceError: true},
+	);
 } catch (error) {
-  console.log("Error handling works:", error.message);
-  // "Simulated transaction failure (forceError=true)"
+	console.log('Error handling works:', error.message);
+	// "Simulated transaction failure (forceError=true)"
 }
 ```
