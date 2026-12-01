@@ -12,7 +12,7 @@ The template tree's dev stack runs `faucet --no-captcha --port 34010` with `CHAI
 1. **The chain id is in the variable NAME** (`CHAIN_<id>`), so a stack whose id is chosen at start time cannot be configured from a `.env` file.
 2. **Rows are keyed by chain id only** (`Claims.chain_id`, `ChainLocks.chain_id`). A dev chain can be reset on the SAME id (every hardhat node restart is a new chain with id 31337), so a persisted database would carry (a) rate limits into a chain where the address has never claimed, and worse (b) `ChainLocks.last_nonce` into a chain whose faucet account is back at nonce 0: the next claim signs with `max(lastNonce + 1, pendingNonce)` (`packages/server/src/api/index.ts`), a nonce from the future, which a hardhat node rejects and an anvil node queues for ever. That is why an in-memory database is the only safe choice for a dev chain today.
 
-The database path itself needs nothing new: `DB` is already a variable, and the dev stack writes `DB="${CHAIN_DIR:+$CHAIN_DIR/faucet.db}"` in its `.env` (empty, so in memory, when no chain directory is given; measured with dotenv-expand 12, which ldenv 0.7.0 uses).
+The database path itself needs nothing new: `DB` is already a variable, and the dev stack writes `DB="${STATE_DIR:+$STATE_DIR/faucet.db}"` in its `.env` (`STATE_DIR` is the local dev tool's state generation, one chain per generation; empty, so in memory, when no state directory is given; measured with dotenv-expand 12, which ldenv 0.7.0 uses).
 
 ## 2. What this is not
 
@@ -28,7 +28,7 @@ A new variable, `CHAIN_FROM_NODE=<amount_in_wei>:<rpc_endpoint>` (name to settle
 - A `CHAIN_<id>` line for the same id wins over the follow-the-node entry (explicit configuration beats discovery). `/config` and the frontend list the followed id like any configured one.
 - The per-id variables (`CALL_ALLOWLIST_<id>`, `MAX_CALL_TOTAL_SPEND_<id>`, `MAX_CALL_VALUE_<id>`, and any future one) are looked up with the followed id at claim time, exactly as for a configured id. For a freshly generated id none exist, so arbitrary calls stay off on it unless the operator sets them for that id; nothing is inherited from `CHAIN_FROM_NODE`.
 - `checkConfig` validates the amount and the url at start as it does for `CHAIN_<id>`; an unreachable node is a warning at start, not an error (the dev stack starts the node beside the faucet).
-- The dev stack then writes `CHAIN_FROM_NODE=10000000000000000:http://localhost:${PORT_RPC:-8545}` in its `.env` instead of `CHAIN_31337=...`; against a 31337 node that is today's behaviour.
+- The dev stack then writes `CHAIN_FROM_NODE=10000000000000000:http://localhost:${PORT_RPC}` (the port from the committed `dev/ports.env`, overridden by the tool's allocation) in its `.env` instead of `CHAIN_31337=...`; against a 31337 node that is today's behaviour.
 
 ### 3.2 A followed chain's state is keyed by chain identity
 
