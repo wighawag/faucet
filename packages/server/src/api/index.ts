@@ -14,11 +14,12 @@ import {privateKeyToAccount} from 'viem/accounts';
 import {
 	estimateTransferCost,
 	feePerGas,
-	getChainConfig,
+	getChainStateKey,
 	getFeeParams,
 	getPublicClient,
 	getWalletClient,
 	parseChainId,
+	resolveChain,
 } from '../chains.js';
 import {hashToken, verifyProsopoCaptcha} from '../captcha.js';
 import {
@@ -204,7 +205,7 @@ export function getAPI<CustomEnv extends Env>(
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
-			const lookup = getChainConfig(env, chainIdNum);
+			const lookup = await resolveChain(env, chainIdNum);
 			if (lookup.status === 'not-configured') {
 				return c.json(
 					{error: `Faucet not configured for chain ${chainIdNum}`},
@@ -217,12 +218,16 @@ export function getAPI<CustomEnv extends Env>(
 				);
 				return c.json({error: `Faucet misconfigured`}, 500);
 			}
+			if (lookup.status === 'unreachable') {
+				console.error(`could not reach the followed node: ${lookup.details}`);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
+			}
 
 			// Note: the rpc endpoint is deliberately NOT returned, it is a server
 			// side secret. Clients follow their transaction through /tx instead.
 			return c.json({
 				chainId: chainIdNum,
-				amount: lookup.config.amount.toString(),
+				amount: lookup.chain.config.amount.toString(),
 			});
 		})
 		.get('/tx/:chainId/:txHash', async (c) => {
@@ -239,7 +244,11 @@ export function getAPI<CustomEnv extends Env>(
 				return c.json({error: 'Invalid transaction hash'}, 400);
 			}
 
-			const lookup = getChainConfig(env, chainIdNum);
+			const lookup = await resolveChain(env, chainIdNum);
+			if (lookup.status === 'unreachable') {
+				console.error(`could not reach the followed node: ${lookup.details}`);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
+			}
 			if (lookup.status !== 'ok') {
 				return c.json(
 					{error: `Faucet not configured for chain ${chainIdNum}`},
@@ -247,7 +256,7 @@ export function getAPI<CustomEnv extends Env>(
 				);
 			}
 
-			const publicClient = getPublicClient(lookup.config);
+			const publicClient = getPublicClient(lookup.chain.config);
 			try {
 				const receipt = await publicClient.getTransactionReceipt({
 					hash: txHash as Hex,
@@ -302,7 +311,7 @@ export function getAPI<CustomEnv extends Env>(
 				return c.json({error: 'Invalid chainId'}, 400);
 			}
 
-			const lookup = getChainConfig(env, chainIdNum);
+			const lookup = await resolveChain(env, chainIdNum);
 			if (lookup.status === 'not-configured') {
 				return c.json(
 					{error: `Faucet not configured for chain ${chainIdNum}`},
@@ -315,7 +324,12 @@ export function getAPI<CustomEnv extends Env>(
 				);
 				return c.json({error: 'Faucet misconfigured'}, 500);
 			}
-			const chainConfig = lookup.config;
+			if (lookup.status === 'unreachable') {
+				console.error(`could not reach the followed node: ${lookup.details}`);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
+			}
+			const chain = lookup.chain;
+			const chainConfig = chain.config;
 
 			// ---------------------------------------------------------------
 			// 0. the limits this faucet runs under. Parsed up front, before any
@@ -344,7 +358,6 @@ export function getAPI<CustomEnv extends Env>(
 			const now = Math.floor(Date.now() / 1000);
 			const ip = getClientIp(c);
 			const normalizedAddress = address.toLowerCase();
-			const chainIdKey = String(chainIdNum);
 
 			// ---------------------------------------------------------------
 			// 1. captcha: single use token, then provider verification
@@ -377,6 +390,16 @@ export function getAPI<CustomEnv extends Env>(
 					console.error('could not read recipient balance', err);
 					return c.json({error: 'Could not reach the chain rpc'}, 503);
 				}
+			}
+
+			// the key the rate limits and the nonce lock live under: the bare id
+			// for a CHAIN_<id> entry, the chain identity for a followed one
+			let chainIdKey: string;
+			try {
+				chainIdKey = await getChainStateKey(chain, publicClient);
+			} catch (err) {
+				console.error('could not read the chain identity', err);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
 			}
 
 			// ---------------------------------------------------------------
@@ -569,7 +592,7 @@ export function getAPI<CustomEnv extends Env>(
 			}
 			const {to, data, value} = parsed.call;
 
-			const lookup = getChainConfig(env, chainIdNum);
+			const lookup = await resolveChain(env, chainIdNum);
 			if (lookup.status === 'not-configured') {
 				return c.json(
 					{error: `Faucet not configured for chain ${chainIdNum}`},
@@ -582,7 +605,12 @@ export function getAPI<CustomEnv extends Env>(
 				);
 				return c.json({error: 'Faucet misconfigured'}, 500);
 			}
-			const chainConfig = lookup.config;
+			if (lookup.status === 'unreachable') {
+				console.error(`could not reach the followed node: ${lookup.details}`);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
+			}
+			const chain = lookup.chain;
+			const chainConfig = chain.config;
 
 			// parsed before any network work, so a typo in a limit is a refusal
 			const cooldowns = getCooldowns(env);
@@ -620,7 +648,6 @@ export function getAPI<CustomEnv extends Env>(
 
 			const now = Math.floor(Date.now() / 1000);
 			const ip = getClientIp(c);
-			const chainIdKey = String(chainIdNum);
 
 			// `to` is a shared contract, so it cannot be a rate limiting key: the ip
 			// is the only one this endpoint has. Without it there is no limit at
@@ -644,6 +671,18 @@ export function getAPI<CustomEnv extends Env>(
 			const refusal = await checkCaptcha({env, storage, token, ip, now});
 			if (refusal) {
 				return c.json({error: refusal.error}, refusal.status);
+			}
+
+			const publicClient = getPublicClient(chainConfig);
+
+			// the key the rate limits and the nonce lock live under: the bare id
+			// for a CHAIN_<id> entry, the chain identity for a followed one
+			let chainIdKey: string;
+			try {
+				chainIdKey = await getChainStateKey(chain, publicClient);
+			} catch (err) {
+				console.error('could not read the chain identity', err);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
 			}
 
 			// ---------------------------------------------------------------
@@ -700,7 +739,6 @@ export function getAPI<CustomEnv extends Env>(
 				return c.json({error: message}, status);
 			};
 
-			const publicClient = getPublicClient(chainConfig);
 			const account = privateKeyToAccount(faucetPrivateKey as Hex);
 
 			// ---------------------------------------------------------------

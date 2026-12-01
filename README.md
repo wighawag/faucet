@@ -117,7 +117,8 @@ DISABLE_CAPTCHA=true
 |----------|----------|---------|-------------|
 | `FAUCET_PRIVATE_KEY` | yes | | Wallet dispensing the funds |
 | `PROSOPO_SITE_PRIVATE_KEY` | yes (unless captcha disabled) | | Prosopo secret key |
-| `CHAIN_<CHAIN_ID>` | yes, at least one | | `<amount_in_wei>:<rpc_endpoint>` |
+| `CHAIN_<CHAIN_ID>` | yes, at least one (or `CHAIN_FROM_NODE`) | | `<amount_in_wei>:<rpc_endpoint>` |
+| `CHAIN_FROM_NODE` | no | | `<amount_in_wei>:<rpc_endpoint>`, serving whatever chain id that node reports. For a local dev chain, see [Following a local dev chain](#following-a-local-dev-chain) |
 | `DB` (node only) | no | `:memory:` | libsql url or file path. In memory means rate limits reset on restart |
 | `DISABLE_CAPTCHA` | no | `false` | `true` skips captcha entirely. Meant for localhost, but nothing enforces that: the server warns and serves anyway |
 | `CAPTCHA_FAIL_OPEN` | no | `false` | `true` keeps dispensing when Prosopo is unreachable |
@@ -153,6 +154,23 @@ CHAIN_421614=10000000000000000:https://sepolia-rollup.arbitrum.io/rpc
 ```
 
 The rpc endpoint is treated as a **secret**: it is never returned to clients, so it is safe to embed a provider api key in it. Set it with `pnpm exec wrangler secret put` rather than as a plain var.
+
+#### Following a local dev chain
+
+A local dev chain whose id is chosen when it starts (for example a persistent anvil with its own id per checkout) cannot be named in a variable NAME, so the faucet can take the id from the node instead:
+
+```bash
+CHAIN_FROM_NODE=10000000000000000:http://localhost:8545
+DB=./faucet.db
+```
+
+- The faucet asks the node `eth_chainId` on every request that names an id no `CHAIN_<CHAIN_ID>` line configures, and serves it when the node reports that id. A node restarted under a new id is followed without restarting the faucet. An unreachable node is a warning at start, not an error.
+- A `CHAIN_<CHAIN_ID>` line for the same id wins over `CHAIN_FROM_NODE`.
+- The per-chain variables (`CALL_ALLOWLIST_<CHAIN_ID>`, `MAX_CALL_TOTAL_SPEND_<CHAIN_ID>`, `MAX_CALL_VALUE_<CHAIN_ID>`) are looked up with the id the node reports. None is inherited, so arbitrary calls stay refused in `allowlist` mode until you set them for that id.
+- The followed chain's rate limits and nonce lock are keyed by **chain identity**, its id and the hash of its block 0 (read on every claim). A chain reset on the same id (every hardhat node restart, a new anvil) therefore starts with no rate limit and no stale nonce, while a restart of a persistent chain keeps both. So a database file is safe here; with a `CHAIN_<CHAIN_ID>` line for a dev chain, keep the default in-memory database. `CHAIN_<CHAIN_ID>` entries keep their rows keyed by the bare id, as before.
+- anvil's block 0 differs only by its start time in seconds, so two fresh nodes on the same id started within the same second are the same identity.
+
+See [docs/specs/follow-the-dev-chain.md](docs/specs/follow-the-dev-chain.md).
 
 #### Arbitrary calls
 

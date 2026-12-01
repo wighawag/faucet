@@ -1,7 +1,8 @@
 name: test
 
-# Runs `prepublishOnly` (format check, build) on every push and pull request.
-# There is no root test script; the cf-worker vitest suite has 2 failing tests and is not wired yet.
+# Runs `prepublishOnly` (format check, build) and the node platform's tests on
+# every push and pull request. The cf-worker vitest suite has 2 failing tests
+# and is not wired yet.
 on:
   push:
     branches: [main]
@@ -42,3 +43,10 @@ jobs:
         run: pnpm prepublishOnly
         env:
           ALLOW_NO_CAPTCHA: 'true'
+
+      # the node platform's suite drives real anvil nodes (docs/specs/follow-the-dev-chain.md)
+      - name: Install foundry (anvil)
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Test (node platform)
+        run: pnpm --filter faucet-server test:typecheck && pnpm --filter faucet-server test

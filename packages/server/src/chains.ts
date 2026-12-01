@@ -51,7 +51,22 @@ export function getChainConfig(env: Env, chainId: number): ChainConfigLookup {
 	if (!value) {
 		return {status: 'not-configured'};
 	}
+	const parsed = parseChainEntry(value);
+	if (parsed.status !== 'ok') {
+		return parsed;
+	}
+	return {status: 'ok', config: {chainId, ...parsed.entry}};
+}
 
+export type ChainEntry = {amount: bigint; rpcUrl: string};
+
+/**
+ * Parses the `<amount_in_wei>:<rpc_endpoint>` value shared by CHAIN_<id> and
+ * CHAIN_FROM_NODE.
+ */
+export function parseChainEntry(
+	value: string,
+): {status: 'ok'; entry: ChainEntry} | {status: 'invalid'; details: string} {
 	const colonIndex = value.indexOf(':');
 	if (colonIndex === -1) {
 		return {
@@ -81,7 +96,127 @@ export function getChainConfig(env: Env, chainId: number): ChainConfigLookup {
 		return {status: 'invalid', details: `amount must be greater than zero`};
 	}
 
-	return {status: 'ok', config: {chainId, amount, rpcUrl}};
+	return {status: 'ok', entry: {amount, rpcUrl}};
+}
+
+/**
+ * CHAIN_FROM_NODE=<amount_in_wei>:<rpc_endpoint>: a chain whose id is whatever
+ * the node at that endpoint reports, for a local dev chain whose id is chosen
+ * when it starts. See docs/specs/follow-the-dev-chain.md.
+ */
+export function getFollowedChainEntry(
+	env: Env,
+):
+	| {status: 'ok'; entry: ChainEntry}
+	| {status: 'not-configured'}
+	| {status: 'invalid'; details: string} {
+	const value = env.CHAIN_FROM_NODE;
+	if (value === undefined || value.trim() === '') {
+		return {status: 'not-configured'};
+	}
+	return parseChainEntry(value);
+}
+
+// A local node answers in milliseconds; failing fast keeps a request for an id
+// the faucet does not serve from hanging on a node that is down.
+const FOLLOW_TIMEOUT_MS = 5000;
+
+/**
+ * Asks the followed node for its chain id. No cache: the node can be restarted
+ * under a new id at any time, and a stale id would send a claim to a chain
+ * that is not the one the caller named.
+ */
+export async function readFollowedChainId(entry: ChainEntry): Promise<number> {
+	const client = createPublicClient({
+		transport: http(entry.rpcUrl, {retryCount: 0, timeout: FOLLOW_TIMEOUT_MS}),
+	});
+	return client.getChainId();
+}
+
+export type ResolvedChain = {
+	config: ChainConfig;
+	// true when the chain is served through CHAIN_FROM_NODE: its state is then
+	// keyed by chain identity, see getChainStateKey
+	followed: boolean;
+};
+
+export type ChainLookup =
+	| {status: 'ok'; chain: ResolvedChain}
+	| {status: 'not-configured'}
+	| {status: 'invalid'; details: string}
+	| {status: 'unreachable'; details: string};
+
+/**
+ * The chain a request names: a CHAIN_<id> line first (explicit configuration
+ * beats discovery), else the followed node when it reports that id.
+ */
+export async function resolveChain(
+	env: Env,
+	chainId: number,
+): Promise<ChainLookup> {
+	const configured = getChainConfig(env, chainId);
+	if (configured.status === 'ok') {
+		return {
+			status: 'ok',
+			chain: {config: configured.config, followed: false},
+		};
+	}
+	if (configured.status === 'invalid') {
+		return configured;
+	}
+
+	const followed = getFollowedChainEntry(env);
+	if (followed.status === 'not-configured') {
+		return {status: 'not-configured'};
+	}
+	if (followed.status === 'invalid') {
+		return {
+			status: 'invalid',
+			details: `CHAIN_FROM_NODE: ${followed.details}`,
+		};
+	}
+
+	let nodeChainId: number;
+	try {
+		nodeChainId = await readFollowedChainId(followed.entry);
+	} catch (err) {
+		return {
+			status: 'unreachable',
+			details: err instanceof Error ? err.message : String(err),
+		};
+	}
+	if (nodeChainId !== chainId) {
+		return {status: 'not-configured'};
+	}
+	return {
+		status: 'ok',
+		chain: {config: {chainId, ...followed.entry}, followed: true},
+	};
+}
+
+/**
+ * The key a chain's rows (Claims, ChainLocks) are stored under.
+ *
+ * A CHAIN_<id> entry keeps the bare id, as it always has. A followed chain is
+ * keyed by its identity, the id AND block 0's hash: a dev chain can be reset
+ * on the same id, and its rate limits and above all its last nonce must not
+ * carry over (a nonce from the old chain would be one the new chain never
+ * reaches). Read on EVERY request, before the lock and before the nonce: a
+ * cached hash would still be the old chain's on the first claim after a reset.
+ */
+export async function getChainStateKey(
+	chain: ResolvedChain,
+	publicClient: ReturnType<typeof getPublicClient>,
+): Promise<string> {
+	const id = String(chain.config.chainId);
+	if (!chain.followed) {
+		return id;
+	}
+	const genesis = await publicClient.getBlock({blockNumber: 0n});
+	if (!genesis.hash) {
+		throw new Error('the node returned no hash for block 0');
+	}
+	return `${id}:${genesis.hash.toLowerCase()}`;
 }
 
 export function getViemChain(config: ChainConfig): Chain {

@@ -1,5 +1,6 @@
 import {getBigIntEnv, getCooldowns, type Env} from './env.js';
 import {checkArbitraryCallsConfig, type ConfigIssues} from './calls.js';
+import {getFollowedChainEntry, readFollowedChainId} from './chains.js';
 
 /**
  * Every configuration check the server can make without touching the network,
@@ -29,5 +30,41 @@ export function checkConfig(env: Env): ConfigIssues {
 		issues.errors.push(cooldowns.details);
 	}
 
+	const followed = getFollowedChainEntry(env);
+	if (followed.status === 'invalid') {
+		issues.errors.push(
+			`CHAIN_FROM_NODE must be <amount_in_wei>:<rpc_endpoint>, ${followed.details}`,
+		);
+	}
+
+	return issues;
+}
+
+/**
+ * Asks the node CHAIN_FROM_NODE follows for its id, once, for the start up
+ * log. An unreachable node is a warning, not an error: a dev stack starts the
+ * node beside the faucet, and the id is read again on every request anyway.
+ */
+export async function probeFollowedChain(env: Env): Promise<ConfigIssues> {
+	const issues: ConfigIssues = {errors: [], warnings: [], info: []};
+	const followed = getFollowedChainEntry(env);
+	if (followed.status !== 'ok') {
+		return issues;
+	}
+	try {
+		const chainId = await readFollowedChainId(followed.entry);
+		const shadowed = env[`CHAIN_${chainId}` as `CHAIN_${string}`];
+		issues.info.push(
+			shadowed
+				? `CHAIN_FROM_NODE: the node reports chain ${chainId}, which a CHAIN_${chainId} line configures: that line wins`
+				: `CHAIN_FROM_NODE: following the node, which reports chain ${chainId}`,
+		);
+	} catch (err) {
+		issues.warnings.push(
+			`CHAIN_FROM_NODE: the node is not reachable yet (${
+				err instanceof Error ? err.message.split('\n')[0] : String(err)
+			}); its chain id is read on every request, so it is followed once it is up`,
+		);
+	}
 	return issues;
 }

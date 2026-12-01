@@ -31,7 +31,7 @@ export type {
 	ConfigIssues,
 	GasPlan,
 } from './calls.js';
-export {checkConfig} from './config.js';
+export {checkConfig, probeFollowedChain} from './config.js';
 export {parseChainId} from './chains.js';
 export type {ChainConfig} from './chains.js';
 

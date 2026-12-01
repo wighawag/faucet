@@ -26,6 +26,11 @@ export type Env = {
 	ENABLE_ARBITRARY_CALLS?: string;
 	// Absolute gas limit granted to an arbitrary call, whatever the budget says.
 	MAX_CALL_GAS?: string;
+	// CHAIN_FROM_NODE=<amount>:<rpc_endpoint>: serve whatever chain id the node
+	// at that endpoint reports, for a local dev chain whose id is chosen when it
+	// starts. A CHAIN_<id> line for the same id wins. Its rows are keyed by chain
+	// identity (id and block 0's hash), see docs/specs/follow-the-dev-chain.md
+	CHAIN_FROM_NODE?: string;
 	// Dynamic env variables: CHAIN_<CHAIN_ID>=<amount>:<rpc_endpoint> for chain config
 	[key: `CHAIN_${string}`]: string | undefined;
 	// CALL_ALLOWLIST_<CHAIN_ID>=<contract>:<selector>,<selector>;<contract>:...

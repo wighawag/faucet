@@ -18,7 +18,7 @@
     "@libsql/client": "^0.17.2",
     "commander": "^14.0.3",
     "faucet-server-app": "workspace:*",
-    "ldenv": "^0.5.0",
+    "ldenv": "^0.7.0",
     "named-logs-context": "^0.1.1",
     "remote-sql-libsql": "^0.0.7"
   },
@@ -27,13 +27,16 @@
     "as-soon": "^0.1.6",
     "set-defaults": "^0.0.5",
     "tsx": "^4.19.3",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.2"
   },
   "scripts": {
     "prepare": "set-defaults .env.default",
     "prepublishOnly": "cp ../../README.md ./ && cp ../../LICENSE ./",
     "dev": "tsx watch src/cli.ts --port 30042 --no-captcha --dev",
     "build": "tsc",
-    "build:watch": "as-soon -w src tsc"
+    "build:watch": "as-soon -w src tsc",
+    "test": "vitest run",
+    "test:typecheck": "tsc --project test/tsconfig.json"
   }
 }

@@ -4,6 +4,7 @@ import {
   createServer,
   setupDB,
   checkConfig,
+  probeFollowedChain,
   getArbitraryCallsMode,
   type Env,
 } from "faucet-server-app";
@@ -108,6 +109,14 @@ async function main() {
       console.error(`ERROR: ${error}`);
     }
     process.exit(1);
+  }
+
+  const followed = await probeFollowedChain(env);
+  for (const line of followed.info) {
+    console.log(line);
+  }
+  for (const warning of followed.warnings) {
+    console.warn(`WARNING: ${warning}`);
   }
 
   const db = env.DB || ":memory:";
