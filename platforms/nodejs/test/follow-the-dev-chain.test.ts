@@ -3,7 +3,12 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PORT_BASE, startAnvil, type Anvil } from "./anvil.js";
+import {
+  PORT_BASE,
+  startAnvil,
+  startRecordingProxy,
+  type Anvil,
+} from "./anvil.js";
 import {
   AMOUNT,
   FAUCET_ADDRESS,
@@ -16,6 +21,9 @@ import {
 
 const PORT_A = PORT_BASE;
 const PORT_B = PORT_BASE + 1;
+// nothing listens there: a followed entry pointed at it must never be asked
+const PORT_CLOSED = PORT_BASE + 4;
+const PORT_PROXY = PORT_BASE + 5;
 const DEV_ID = 313370000000001;
 const OTHER_DEV_ID = 313370000000002;
 
@@ -41,6 +49,12 @@ async function anvil(options: {
   const node = await startAnvil(options);
   cleanups.push(() => node.stop());
   return node;
+}
+
+async function proxy(target: string) {
+  const p = await startRecordingProxy({ port: PORT_PROXY, target });
+  cleanups.push(() => p.stop());
+  return p;
 }
 
 async function faucet(
@@ -133,7 +147,8 @@ describe("follow the node (CHAIN_FROM_NODE)", () => {
   });
 
   it("lets a CHAIN_<id> line for the same id win", async () => {
-    const followed = await anvil({ port: PORT_A, chainId: DEV_ID });
+    const followedNode = await anvil({ port: PORT_A, chainId: DEV_ID });
+    const followed = await proxy(followedNode.url);
     const configured = await anvil({ port: PORT_B, chainId: DEV_ID });
     const db = dbFile("wins");
     const f = await faucet(
@@ -156,6 +171,19 @@ describe("follow the node (CHAIN_FROM_NODE)", () => {
     expect(claims.rows.map((r) => r.chain_id)).toEqual([String(DEV_ID)]);
     const locks = await f.db.execute("SELECT chain_id FROM ChainLocks");
     expect(locks.rows.map((r) => r.chain_id)).toEqual([String(DEV_ID)]);
+
+    // the followed node is never asked about a configured id
+    expect(followed.calls).toEqual([]);
+  });
+
+  it("does not ask the followed node about ids a CHAIN_<id> line configures, even when it is down", async () => {
+    const node = await anvil({ port: PORT_A, chainId: 31337 });
+    const f = await faucet({
+      CHAIN_FROM_NODE: `${AMOUNT}:http://127.0.0.1:${PORT_CLOSED}`,
+      CHAIN_31337: `${AMOUNT}:${node.url}`,
+    });
+    expect((await f.request("/api/chain/31337")).status).toBe(200);
+    await claimOk(f, 31337, randomAddress());
   });
 
   it("looks per-id variables up with the followed id, and inherits none", async () => {
@@ -300,7 +328,8 @@ describe("a followed chain's state is keyed by chain identity", () => {
 describe("CHAIN_<id> entries are unchanged", () => {
   for (const kind of ["memory", "file"] as const) {
     it(`keys rows by the bare id and rate limits as today (${kind} db)`, async () => {
-      const node = await anvil({ port: PORT_A, chainId: 31337 });
+      const anvilNode = await anvil({ port: PORT_A, chainId: 31337 });
+      const node = await proxy(anvilNode.url);
       const f = await faucet(
         { CHAIN_31337: `${AMOUNT}:${node.url}` },
         kind === "memory" ? ":memory:" : dbFile("unchanged"),
@@ -319,6 +348,13 @@ describe("CHAIN_<id> entries are unchanged", () => {
       expect(locks.rows.map((r) => [r.chain_id, r.last_nonce])).toEqual([
         ["31337", 1],
       ]);
+
+      // no chain identity read: block 0 is never asked for
+      expect(
+        node.calls.filter(
+          (c) => c.method === "eth_getBlockByNumber" && c.params[0] === "0x0",
+        ),
+      ).toEqual([]);
     });
   }
 });

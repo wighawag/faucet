@@ -359,6 +359,17 @@ export function getAPI<CustomEnv extends Env>(
 			const ip = getClientIp(c);
 			const normalizedAddress = address.toLowerCase();
 
+			// the key the rate limits and the nonce lock live under: the bare id
+			// for a CHAIN_<id> entry, the chain identity for a followed one. Read
+			// before the captcha so an unreachable node does not burn the token.
+			let chainIdKey: string;
+			try {
+				chainIdKey = await getChainStateKey(chain);
+			} catch (err) {
+				console.error('could not read the chain identity', err);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
+			}
+
 			// ---------------------------------------------------------------
 			// 1. captcha: single use token, then provider verification
 			// ---------------------------------------------------------------
@@ -390,16 +401,6 @@ export function getAPI<CustomEnv extends Env>(
 					console.error('could not read recipient balance', err);
 					return c.json({error: 'Could not reach the chain rpc'}, 503);
 				}
-			}
-
-			// the key the rate limits and the nonce lock live under: the bare id
-			// for a CHAIN_<id> entry, the chain identity for a followed one
-			let chainIdKey: string;
-			try {
-				chainIdKey = await getChainStateKey(chain, publicClient);
-			} catch (err) {
-				console.error('could not read the chain identity', err);
-				return c.json({error: 'Could not reach the chain rpc'}, 503);
 			}
 
 			// ---------------------------------------------------------------
@@ -665,24 +666,23 @@ export function getAPI<CustomEnv extends Env>(
 				);
 			}
 
+			// the key the rate limits and the nonce lock live under: the bare id
+			// for a CHAIN_<id> entry, the chain identity for a followed one. Read
+			// before the captcha so an unreachable node does not burn the token.
+			let chainIdKey: string;
+			try {
+				chainIdKey = await getChainStateKey(chain);
+			} catch (err) {
+				console.error('could not read the chain identity', err);
+				return c.json({error: 'Could not reach the chain rpc'}, 503);
+			}
+
 			// ---------------------------------------------------------------
 			// 2. captcha: single use token, then provider verification
 			// ---------------------------------------------------------------
 			const refusal = await checkCaptcha({env, storage, token, ip, now});
 			if (refusal) {
 				return c.json({error: refusal.error}, refusal.status);
-			}
-
-			const publicClient = getPublicClient(chainConfig);
-
-			// the key the rate limits and the nonce lock live under: the bare id
-			// for a CHAIN_<id> entry, the chain identity for a followed one
-			let chainIdKey: string;
-			try {
-				chainIdKey = await getChainStateKey(chain, publicClient);
-			} catch (err) {
-				console.error('could not read the chain identity', err);
-				return c.json({error: 'Could not reach the chain rpc'}, 503);
 			}
 
 			// ---------------------------------------------------------------
@@ -739,6 +739,7 @@ export function getAPI<CustomEnv extends Env>(
 				return c.json({error: message}, status);
 			};
 
+			const publicClient = getPublicClient(chainConfig);
 			const account = privateKeyToAccount(faucetPrivateKey as Hex);
 
 			// ---------------------------------------------------------------

@@ -127,10 +127,13 @@ const FOLLOW_TIMEOUT_MS = 5000;
  * that is not the one the caller named.
  */
 export async function readFollowedChainId(entry: ChainEntry): Promise<number> {
-	const client = createPublicClient({
-		transport: http(entry.rpcUrl, {retryCount: 0, timeout: FOLLOW_TIMEOUT_MS}),
+	return getFollowClient(entry.rpcUrl).getChainId();
+}
+
+function getFollowClient(rpcUrl: string) {
+	return createPublicClient({
+		transport: http(rpcUrl, {retryCount: 0, timeout: FOLLOW_TIMEOUT_MS}),
 	});
-	return client.getChainId();
 }
 
 export type ResolvedChain = {
@@ -204,15 +207,14 @@ export async function resolveChain(
  * reaches). Read on EVERY request, before the lock and before the nonce: a
  * cached hash would still be the old chain's on the first claim after a reset.
  */
-export async function getChainStateKey(
-	chain: ResolvedChain,
-	publicClient: ReturnType<typeof getPublicClient>,
-): Promise<string> {
+export async function getChainStateKey(chain: ResolvedChain): Promise<string> {
 	const id = String(chain.config.chainId);
 	if (!chain.followed) {
 		return id;
 	}
-	const genesis = await publicClient.getBlock({blockNumber: 0n});
+	const genesis = await getFollowClient(chain.config.rpcUrl).getBlock({
+		blockNumber: 0n,
+	});
 	if (!genesis.hash) {
 		throw new Error('the node returned no hash for block 0');
 	}

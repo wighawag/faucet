@@ -50,7 +50,9 @@ export async function startFaucet(
       });
     },
     close() {
-      db.close();
+      if (!db.closed) {
+        db.close();
+      }
     },
   };
 }

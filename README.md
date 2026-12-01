@@ -167,8 +167,8 @@ DB=./faucet.db
 - The faucet asks the node `eth_chainId` on every request that names an id no `CHAIN_<CHAIN_ID>` line configures, and serves it when the node reports that id. A node restarted under a new id is followed without restarting the faucet. An unreachable node is a warning at start, not an error.
 - A `CHAIN_<CHAIN_ID>` line for the same id wins over `CHAIN_FROM_NODE`.
 - The per-chain variables (`CALL_ALLOWLIST_<CHAIN_ID>`, `MAX_CALL_TOTAL_SPEND_<CHAIN_ID>`, `MAX_CALL_VALUE_<CHAIN_ID>`) are looked up with the id the node reports. None is inherited, so arbitrary calls stay refused in `allowlist` mode until you set them for that id.
-- The followed chain's rate limits and nonce lock are keyed by **chain identity**, its id and the hash of its block 0 (read on every claim). A chain reset on the same id (every hardhat node restart, a new anvil) therefore starts with no rate limit and no stale nonce, while a restart of a persistent chain keeps both. So a database file is safe here; with a `CHAIN_<CHAIN_ID>` line for a dev chain, keep the default in-memory database. `CHAIN_<CHAIN_ID>` entries keep their rows keyed by the bare id, as before.
-- anvil's block 0 differs only by its start time in seconds, so two fresh nodes on the same id started within the same second are the same identity.
+- The followed chain's rate limits and nonce lock are keyed by **chain identity**, its id and the hash of its block 0 (read on every claim and every call). A chain reset on the same id (every hardhat node restart, a new anvil) therefore starts with no rate limit and no stale nonce, while a restart of a persistent chain keeps both. So a database file is safe here; with a `CHAIN_<CHAIN_ID>` line for a dev chain, keep the default in-memory database. `CHAIN_<CHAIN_ID>` entries keep their rows keyed by the bare id, as before.
+- anvil's block 0 differs only by its start time in seconds, so two fresh nodes on the same id started within the same second are the same identity. A reset landing in the instant between that read and the send lock is not detected; a later claim is.
 
 See [docs/specs/follow-the-dev-chain.md](docs/specs/follow-the-dev-chain.md).
 
