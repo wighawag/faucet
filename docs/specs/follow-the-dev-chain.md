@@ -1,6 +1,6 @@
 # Spec: follow a local dev chain (an id read from the node, state keyed by chain identity)
 
-Status: proposed
+Status: implemented (faucet-server-app and faucet-server 0.3.0)
 Scope: `packages/server`, `platforms/nodejs`
 Default: **unchanged**. A faucet configured only with `CHAIN_<id>` lines behaves exactly as it does today, on every database.
 Companion: jolly-roger, branch `work`, `work/specs/proposed/local-dev-environment.md` (an optional per-checkout local dev environment; this spec is the faucet's step in it, "Part 4" and step 2 there). Decided by the maintainer on 2026-12-01: purgatory and the faucet "learn to key by chain identity themselves", so the dev stacks' scripts need no POSIX `sh -c` one-liners and stay Windows-friendly.
@@ -49,3 +49,15 @@ A chain identity is the pair (chain id, block 0's hash). For the follow-the-node
 - Path routing (`/<chainId>`) or a gateway in front of several nodes: a later step of the companion spec.
 - The Cloudflare Workers platform: `CHAIN_FROM_NODE` is meant for local nodes; it may work there, but nothing here requires it.
 - A `--db` option: the companion uses the existing `DB` variable.
+
+## 6. Decisions (maintainer, 2026-12-01, while building)
+
+1. The name stays `CHAIN_FROM_NODE`. Its url does not depend on the chain id (the dev tool gives each checkout its ports, kept across resets), only the id does.
+2. `/chain/<id>`, `/tx/<id>/<hash>`, `/claim` and `/execute` serve the followed id exactly like a configured one. `/config` is unchanged: no chain list (every caller already knows its chain, and a list would advertise every configured chain of a public faucet).
+3. No cached id: the node is asked `eth_chainId` on every request naming an id that no `CHAIN_<id>` line configures (only when `CHAIN_FROM_NODE` is set, so public deployments make no extra call). A cached id would send a request for the old id to a node restarted under a new one.
+4. Keying: `<chainId>:<block 0 hash, lower case>` in the existing `chain_id` column, for followed entries only. No schema change, no migration; `CHAIN_<id>` rows keep the bare id. Block 0's hash is read before the captcha (an unreachable node does not burn the token), before the rate-limit reservation, the lock and the nonce.
+5. `/execute` is keyed the same way (it shares the rate-limit rows and the nonce lock).
+6. faucet-server moves to ldenv 0.7.0 (dotenv-expand 12), so `DB="${STATE_DIR:+$STATE_DIR/faucet.db}"` resolves when the faucet is run directly.
+7. Tests: a vitest suite in `platforms/nodejs` driving the app against real anvil nodes, run in CI (foundry installed there); the cf-worker suite is unchanged.
+8. Release: minor for both packages.
+9. No re-check of block 0 after taking the send lock. A reset to a new id between the checks and the send is refused by the new node (the transaction is signed for the old id). A reset on the same id inside that window can give one claim a stale nonce; the next claim reads the new block 0. Known limits, also in the README: anvil's block 0 differs only by its start time in seconds, so two fresh nodes on the same id started within the same second are one identity; one `ChainLocks` row per reset is never cleaned up.
