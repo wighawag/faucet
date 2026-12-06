@@ -1,5 +1,13 @@
 # faucet-server
 
+## 0.4.2
+
+### Patch Changes
+
+- b57d77d: Released from CI (`.github/workflows/release.yml`) with npm provenance; each package names its repository.
+- Updated dependencies [b57d77d]
+  - faucet-server-app@0.3.1
+
 ## 0.4.1
 
 ### Patch Changes
