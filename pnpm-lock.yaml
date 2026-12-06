@@ -177,8 +177,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/server
       ldenv:
-        specifier: ^0.7.0
-        version: 0.7.0
+        specifier: ^0.10.1
+        version: 0.10.1
       named-logs-context:
         specifier: ^0.1.1
         version: 0.1.1
@@ -683,6 +683,31 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
+
+  '@ldenv/darwin-arm64@0.10.1':
+    resolution: {integrity: sha512-MjJ2CuA2SzNosmbWl/lRDTY93H0MeTLyk5BCeEK6ZhQjHdoCH6l6x81GUQxMWUf352DwC+wvO0RdK5V6t3h4eA==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@ldenv/darwin-x64@0.10.1':
+    resolution: {integrity: sha512-vEXKxGDS+WCmxJbl31uIXhM9J4VvVQ7bp3viNVJzZJ4xkOJXrl5y6fkMYsoDoGxmaFx3bwHwFgBuFjOAy2GQaw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@ldenv/linux-arm64@0.10.1':
+    resolution: {integrity: sha512-1k4wQF8p3DcnEdjtqzIEh3kb1aLt+8mn7SAxEHyQkjyWI3K6Kk6QIPEpjmJmwAj3cEG3HMp439vMdPbKJtsdrg==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@ldenv/linux-x64@0.10.1':
+    resolution: {integrity: sha512-0A/8/+CW2wzARefgMdE5cT2pgOJsE0aMY/74WhZ5Z+Wwm1y2t4xp4a45kf6uGX/QWxLLK60ok4O1/g6wBXZaZQ==}
+    cpu: [x64]
+    os: [linux]
+
+  '@ldenv/windows-x64@0.10.1':
+    resolution: {integrity: sha512-OYYQgOI7EoHjUfN7x/jjXwxtbLveohQiUiwLiUi/aVZbQRPW74UtR/BTm1kG+hKyDoNl7/tgDAQzPD+PrxrFDw==}
+    cpu: [x64]
+    os: [win32]
 
   '@libsql/client@0.17.2':
     resolution: {integrity: sha512-0aw0S3iQMHvOxfRt5j1atoCCPMT3gjsB2PS8/uxSM1DcDn39xqz6RlgSMxtP8I3JsxIXAFuw7S41baLEw0Zi+Q==}
@@ -1911,10 +1936,6 @@ packages:
     resolution: {integrity: sha512-GopVGCpVS1UKH75VKHGuQFqS1Gusej0z4FyQkPdwjil2gNIv+LNsqBlboOzpJFZKVT95GkCyWJbBSdFEFUWI2A==}
     engines: {node: '>=12'}
 
-  dotenv-expand@12.0.3:
-    resolution: {integrity: sha512-uc47g4b+4k/M/SeaW1y4OApx+mtLWl92l5LMPP0GNXctZqELk+YGgOPIIC5elYmUH4OuoK3JLhuRUYegeySiFA==}
-    engines: {node: '>=12'}
-
   dotenv@16.4.5:
     resolution: {integrity: sha512-ZmdL2rui+eB2YwhsWzjInR8LldtZHGDoQ1ugH85ppHKwpUHL7j7rN0Ti9NCnGiQbhaZ11FpR+7ao1dNsmduNUg==}
     engines: {node: '>=12'}
@@ -2182,16 +2203,17 @@ packages:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
 
+  ldenv@0.10.1:
+    resolution: {integrity: sha512-LN5hcUh2PG4/1tb4edkifq0Rh6ghwMQtvq2MYdwYcnIaJOCEcriAKL1qNODliT7AaHFV9modKfSBEU/Vf6oxSw==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   ldenv@0.3.16:
     resolution: {integrity: sha512-ShaNPPzgUi+iGj9bsQ0TPRm6MuOcPpc1NklL0/IzJsvB0OdHwWoPhmeTVR5z0oC3zzLebrojozo/nt8d2XTZbQ==}
     hasBin: true
 
   ldenv@0.5.0:
     resolution: {integrity: sha512-EEnQ/izQfmIit0jo59NK2lrBuWZ04poObg37+/Chre8p3FEIKNumXoJtvNTC+/stgCiCmSnn0Pd5yfd1zEtufA==}
-    hasBin: true
-
-  ldenv@0.7.0:
-    resolution: {integrity: sha512-IszUSBxl9yQPibUjVQvXrjsRiNLc6sZ8jXxmqbrmhrROpOfq977AV2A+VZd6vAjwKTQKVxwF7027GHEVi1pUbg==}
     hasBin: true
 
   libsql@0.5.28:
@@ -3407,6 +3429,21 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
+
+  '@ldenv/darwin-arm64@0.10.1':
+    optional: true
+
+  '@ldenv/darwin-x64@0.10.1':
+    optional: true
+
+  '@ldenv/linux-arm64@0.10.1':
+    optional: true
+
+  '@ldenv/linux-x64@0.10.1':
+    optional: true
+
+  '@ldenv/windows-x64@0.10.1':
+    optional: true
 
   '@libsql/client@0.17.2':
     dependencies:
@@ -5138,10 +5175,6 @@ snapshots:
 
   dotenv-expand@10.0.0: {}
 
-  dotenv-expand@12.0.3:
-    dependencies:
-      dotenv: 16.6.1
-
   dotenv@16.4.5: {}
 
   dotenv@16.6.1: {}
@@ -5400,6 +5433,14 @@ snapshots:
 
   kleur@4.1.5: {}
 
+  ldenv@0.10.1:
+    optionalDependencies:
+      '@ldenv/darwin-arm64': 0.10.1
+      '@ldenv/darwin-x64': 0.10.1
+      '@ldenv/linux-arm64': 0.10.1
+      '@ldenv/linux-x64': 0.10.1
+      '@ldenv/windows-x64': 0.10.1
+
   ldenv@0.3.16:
     dependencies:
       dotenv: 16.6.1
@@ -5411,14 +5452,6 @@ snapshots:
       cross-spawn: 7.0.6
       dotenv: 16.6.1
       dotenv-expand: 10.0.0
-      lodash-es: 4.17.23
-
-  ldenv@0.7.0:
-    dependencies:
-      '@parcel/watcher': 2.5.6
-      cross-spawn: 7.0.6
-      dotenv: 16.6.1
-      dotenv-expand: 12.0.3
       lodash-es: 4.17.23
 
   libsql@0.5.28:

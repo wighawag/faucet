@@ -19,7 +19,13 @@ import { loadCliEnv } from "./env.js";
 
 const __dirname = import.meta.dirname;
 
-loadCliEnv();
+try {
+  loadCliEnv();
+} catch (err) {
+  // an env file ldenv refuses: its message names the file
+  console.error(`faucet: ${(err as Error).message}`);
+  process.exit(1);
+}
 
 type NodeJSEnv = Env & {
   DB: string;

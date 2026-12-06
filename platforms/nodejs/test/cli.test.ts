@@ -87,6 +87,14 @@ describe("cli", () => {
     }
   });
 
+  it("stops on an env file ldenv refuses, naming it, with no stack", async () => {
+    const run = await runCli({}, "ENV_EXTRA_FILES=ports.env\n");
+    expect(run.served).toBe(false);
+    expect(run.exitCode).toBe(1);
+    expect(run.output).toMatch(/faucet: .*\.env: ENV_EXTRA_FILES is renamed/);
+    expect(run.output).not.toMatch(/\n\s+at /);
+  });
+
   it("refuses to start on a malformed CHAIN_FROM_NODE", async () => {
     const run = await runCli({ CHAIN_FROM_NODE: "http://127.0.0.1:1" });
     expect(run.served).toBe(false);
