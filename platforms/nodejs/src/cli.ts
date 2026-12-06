@@ -15,13 +15,11 @@ import { createClient } from "@libsql/client";
 import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
-import { loadEnv } from "ldenv";
+import { loadCliEnv } from "./env.js";
 
 const __dirname = import.meta.dirname;
 
-loadEnv({
-  defaultEnvFile: path.join(__dirname, "../.env.default"),
-});
+loadCliEnv();
 
 type NodeJSEnv = Env & {
   DB: string;
