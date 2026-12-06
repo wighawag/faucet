@@ -356,7 +356,7 @@ node dist/cli.js --port 3000
 
 Two things matter in production here. Set `DB` to a real path or libsql url: the default `:memory:` forgets every rate limit when the process restarts. And put the server behind a proxy that sets `X-Forwarded-For` (or `CF-Connecting-IP`), otherwise the per ip limit is skipped and only the per address one applies.
 
-The published package takes the same variables without cloning anything, though you then get the frontend that was built at publish time, with the site key of whoever published it. That path only makes sense with `--no-captcha` on localhost:
+The published package takes the same variables without cloning anything, though you then get the frontend that was built at publish time, which has no captcha site key (the release workflow builds it with `ALLOW_NO_CAPTCHA=true`). That path only makes sense with `--no-captcha` on localhost:
 
 ```bash
 npx faucet-server --port 3000 --no-captcha
@@ -542,6 +542,8 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 3. Commit your changes (`git commit -m 'Add some amazing feature'`)
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
+
+A change to a published package (faucet-server, faucet-server-app, faucet-client) comes with a changeset (`pnpm changeset`). Releases are made by `.github/workflows/release.yml` only: it opens a "Version Packages" pull request from the pending changesets, and merging it builds, tests and publishes from CI.
 
 ## License
 

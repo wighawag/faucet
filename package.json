@@ -12,7 +12,7 @@
   "scripts": {
     "preinstall": "npx only-allow pnpm",
     "prepublishOnly": "pnpm format:check && pnpm build",
-    "release": "pnpm prepublishOnly && git push --all && pnpm changeset publish && git push --tags",
+    "release:ci": "pnpm prepublishOnly && pnpm --filter faucet-server test:typecheck && pnpm --filter faucet-server test && pnpm changeset publish",
     "---------------------- FORMAT ----------------------": "",
     "format": "pnpm -r format",
     "format:check": "pnpm -r format:check",

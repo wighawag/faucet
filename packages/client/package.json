@@ -1,6 +1,11 @@
 {
   "name": "faucet-client",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wighawag/faucet.git",
+    "directory": "packages/client"
+  },
   "publishConfig": {
     "access": "public"
   },

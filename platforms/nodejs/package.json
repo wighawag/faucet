@@ -1,6 +1,11 @@
 {
   "name": "faucet-server",
   "version": "0.4.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wighawag/faucet.git",
+    "directory": "platforms/nodejs"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -32,7 +37,7 @@
   },
   "scripts": {
     "prepare": "set-defaults .env.default",
-    "prepublishOnly": "node -e \"for (const f of ['dist/cli.js', 'static/index.html']) if (!require('fs').existsSync(f)) { console.error('faucet-server: ' + f + ' is missing: build first (pnpm build at the repo root; pnpm release does it)'); process.exit(1); }\" && cp ../../README.md ./ && cp ../../LICENSE ./",
+    "prepublishOnly": "node -e \"for (const f of ['dist/cli.js', 'static/index.html']) if (!require('fs').existsSync(f)) { console.error('faucet-server: ' + f + ' is missing: build first (pnpm build at the repo root; the release workflow, pnpm release:ci, does it)'); process.exit(1); }\" && cp ../../README.md ./ && cp ../../LICENSE ./",
     "dev": "tsx watch src/cli.ts --port 30042 --no-captcha --dev",
     "build": "tsc",
     "build:watch": "as-soon -w src tsc",
